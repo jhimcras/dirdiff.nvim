@@ -238,11 +238,11 @@ end
 function M.open(dir1, dir2)
   local root_a, root_b
   if dir2 then
-    root_a = path.absolute(dir1)
-    root_b = path.absolute(dir2)
+    root_a = path.absolute(path.normalize(dir1))
+    root_b = path.absolute(path.normalize(dir2))
   else
     root_a = path.absolute(vim.fn.getcwd())
-    root_b = path.absolute(dir1)
+    root_b = path.absolute(path.normalize(dir1))
   end
   compare(current_session() or { ui = ui.new_state() }, root_a, root_b)
 end

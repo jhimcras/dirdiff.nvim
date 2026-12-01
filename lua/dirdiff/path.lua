@@ -15,9 +15,10 @@ function M.normalize(p)
   return vim.fs.normalize(p)
 end
 
--- Absolute, normalized path (no trailing slash except root).
+-- Absolute, normalized path (no trailing slash except root). `$VAR` is not
+-- expanded: an already-resolved path may legitimately contain a literal `$`.
 function M.absolute(p)
-  return M.normalize(vim.fn.fnamemodify(p, ":p"))
+  return vim.fs.normalize(vim.fn.fnamemodify(p, ":p"), { expand_env = false })
 end
 
 -- Join two path segments with a forward slash.
