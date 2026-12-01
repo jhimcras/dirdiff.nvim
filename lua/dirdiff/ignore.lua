@@ -14,6 +14,22 @@ M.FILE_KINDS = { [".gitignore"] = "gitignore" }
 -- Lua pattern magic characters that must be escaped to match literally.
 local MAGIC = "^$()%.[]*+-?"
 
+-- POSIX bracket classes ([:digit:] etc.) usable inside a `[...]` class.
+local POSIX_CLASSES = {
+  alpha = "%a",
+  digit = "%d",
+  alnum = "%w",
+  upper = "%u",
+  lower = "%l",
+  space = "%s",
+  punct = "%p",
+  cntrl = "%c",
+  xdigit = "%x",
+  blank = " \t",
+  graph = "%g",
+  print = "%g ",
+}
+
 -- Translate a single gitignore path segment (no "/") into an anchored Lua
 -- pattern matching one path component. Within a segment `*` matches any run of
 -- non-separators, `?` a single non-separator, and `[...]` is a character class
@@ -46,8 +62,14 @@ local function segment_to_lua(seg)
       end
       while j <= n and seg:sub(j, j) ~= "]" do
         local cc = seg:sub(j, j)
-        cls = cls .. (cc == "%" and "%%" or cc)
-        j = j + 1
+        local posix = cc == "[" and seg:match("^%[:(%a+):%]", j)
+        if posix and POSIX_CLASSES[posix] then
+          cls = cls .. POSIX_CLASSES[posix]
+          j = j + #posix + 4
+        else
+          cls = cls .. (cc == "%" and "%%" or cc)
+          j = j + 1
+        end
       end
       if j > n then -- unterminated: treat '[' as literal
         out[#out + 1] = "%["
@@ -78,7 +100,14 @@ local function compile_line(line)
   if line:sub(1, 2) == "\\#" then
     line = line:sub(2)
   end
-  line = line:gsub("%s+$", "")
+  -- Trailing spaces are dropped unless escaped with a backslash.
+  while line:sub(-1) == " " do
+    local slashes = #line:sub(1, -2):match("\\*$")
+    if slashes % 2 == 1 then
+      break
+    end
+    line = line:sub(1, -2)
+  end
   if line == "" then
     return nil
   end
