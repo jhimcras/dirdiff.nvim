@@ -626,4 +626,90 @@ describe("dirdiff entries and mappings", function()
     vim.env.UDD_CASE = nil
     assert(ok, err)
   end)
+
+  it("opens only the A file and says so when B became a directory", function()
+    local root_a, root_b = make_roots({ { rel = "x.txt", content_a = "left", content_b = "right side" } })
+    local list_win, list_buf = open_roots(root_a, root_b)
+    vim.fn.delete(root_b .. "/x.txt")
+    vim.fn.mkdir(root_b .. "/x.txt")
+    press_enter_on_line(list_win, list_buf, "~ x.txt")
+
+    local panes = panes_of(list_win)
+    assert.equals(1, #panes)
+    assert.equals(vim.uv.fs_realpath(root_a .. "/x.txt"), vim.uv.fs_realpath(win_path(panes[1])))
+    assert.is_false(vim.wo[panes[1]].diff)
+    assert.is_true(vim.fn.execute("messages"):find("other side no longer exists", 1, true) ~= nil)
+  end)
+
+  it("gl goes to its own list when two comparisons show the same file", function()
+    local base = vim.fn.tempname()
+    for _, side in ipairs({ "a", "b", "c" }) do
+      vim.fn.mkdir(base .. "/" .. side, "p")
+      vim.fn.writefile({ side:rep(vim.fn.char2nr(side) - 96) }, base .. "/" .. side .. "/item.txt")
+    end
+    local win1, buf1 = open_roots(base .. "/a", base .. "/b")
+    press_enter_on_line(win1, buf1, "~ item.txt")
+    local tab1 = vim.api.nvim_get_current_tabpage()
+    local a1 = panes_of(win1)[1]
+
+    vim.cmd("tabprevious")
+    local win2, buf2 = open_roots(base .. "/a", base .. "/c")
+    press_enter_on_line(win2, buf2, "~ item.txt")
+    local tab2 = vim.api.nvim_get_current_tabpage()
+    local a2 = panes_of(win2)[1]
+    assert.are_not.equal(tab1, tab2)
+    assert.equals(vim.api.nvim_win_get_buf(a1), vim.api.nvim_win_get_buf(a2))
+
+    vim.api.nvim_set_current_win(a1)
+    press("gl")
+    assert.equals(win1, vim.api.nvim_get_current_win())
+    vim.api.nvim_set_current_win(a2)
+    press("gl")
+    assert.equals(win2, vim.api.nvim_get_current_win())
+
+    -- Closing one comparison keeps gl working for the other.
+    press_close(win1)
+    vim.api.nvim_set_current_win(a2)
+    press("gl")
+    assert.equals(win2, vim.api.nvim_get_current_win())
+  end)
+
+  describe("when a diff split does not fit", function()
+    local saved = {}
+    before_each(function()
+      saved = { vim.o.columns, vim.o.winminwidth, vim.o.winwidth }
+    end)
+    after_each(function()
+      vim.o.winwidth, vim.o.winminwidth, vim.o.columns = saved[3], saved[2], saved[1]
+    end)
+
+    for _, case in ipairs({ { "first", 41 }, { "second", 30 } }) do
+      it("keeps equalalways, windows and focus when the " .. case[1] .. " split fails", function()
+        vim.o.columns = 80
+        vim.o.lines = 40
+        local root_a, root_b = make_roots({ { rel = "x.txt", content_a = "left", content_b = "right side" } })
+        local list_win, list_buf = open_roots(root_a, root_b)
+        vim.o.winwidth = case[2]
+        vim.o.winminwidth = case[2]
+        vim.o.equalalways = true
+        local wins = vim.api.nvim_tabpage_list_wins(0)
+
+        press_enter_on_line(list_win, list_buf, "~ x.txt")
+
+        assert.is_true(vim.o.equalalways)
+        assert.same(wins, vim.api.nvim_tabpage_list_wins(0))
+        assert.equals(list_win, vim.api.nvim_get_current_win())
+        assert.is_true(vim.fn.execute("messages"):find("cannot open the diff", 1, true) ~= nil)
+
+        -- The list keeps working, and with room the pair opens as a diff.
+        vim.o.winminwidth = saved[2]
+        vim.o.winwidth = saved[3]
+        vim.o.columns = 160
+        press_enter_on_line(list_win, list_buf, "~ x.txt")
+        local panes = panes_of(list_win)
+        assert.equals(2, #panes)
+        assert.is_true(vim.wo[panes[1]].diff and vim.wo[panes[2]].diff)
+      end)
+    end
+  end)
 end)

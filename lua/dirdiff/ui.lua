@@ -37,8 +37,11 @@ local function display(s)
   return (s:gsub("\n", "\\n"))
 end
 
+-- A path that can be shown as a file: a directory (e.g. a file replaced by a
+-- same-named folder since the scan) would open a netrw listing instead.
 local function exists(p)
-  return p ~= nil and vim.uv.fs_stat(p) ~= nil
+  local stat = p ~= nil and vim.uv.fs_stat(p) or nil
+  return stat ~= nil and stat.type ~= "directory"
 end
 
 -- Per-comparison UI state (created by init.lua, one per result list):
@@ -53,20 +56,38 @@ end
 -- Keeping this per comparison (not module-global) stops one comparison's
 -- panes/cleanup from touching another tab's.
 
--- Undo the goto-list bindings made on diff pane buffers, restoring any
--- buffer-local mapping the user already had on that same key (a pane may
--- show a buffer that is also open in a normal window).
+-- Buffer-local goto-list bindings, shared by every comparison that shows the
+-- same buffer in a diff pane (two tabs can diff the same file):
+--   goto_binds[buf][lhs] = { saved = previous buffer-local mapping or false,
+--                            owners = { [state] = true } }
+-- The mapping is made once; each owner only registers itself, and the last
+-- owner to leave restores the mapping the user had on that key.
+local goto_binds = {}
+
+-- Undo state's goto-list bindings on diff pane buffers. Bindings another
+-- comparison still uses stay in place.
 local function unbind_goto(state)
   for buf, keys in pairs(state.mapped) do
-    if vim.api.nvim_buf_is_valid(buf) then
-      for lhs, saved in pairs(keys) do
-        pcall(vim.api.nvim_buf_del_keymap, buf, "n", lhs)
-        if saved then
-          vim.api.nvim_buf_call(buf, function()
-            vim.fn.mapset("n", false, saved)
-          end)
+    local binds = goto_binds[buf]
+    for lhs in pairs(keys) do
+      local entry = binds and binds[lhs]
+      if entry then
+        entry.owners[state] = nil
+        if next(entry.owners) == nil then
+          binds[lhs] = nil
+          if vim.api.nvim_buf_is_valid(buf) then
+            pcall(vim.api.nvim_buf_del_keymap, buf, "n", lhs)
+            if entry.saved then
+              vim.api.nvim_buf_call(buf, function()
+                vim.fn.mapset("n", false, entry.saved)
+              end)
+            end
+          end
         end
       end
+    end
+    if binds and next(binds) == nil then
+      goto_binds[buf] = nil
     end
   end
   state.mapped = {}
@@ -150,26 +171,44 @@ local function bind(buf, lhs, fn)
 end
 
 -- Binds the goto-list key on a diff pane buffer, remembering the user's own
--- buffer-local mapping of that key so unbind_goto can restore it.
-local function bind_goto(state, buf, lhs, fn)
+-- buffer-local mapping of that key so unbind_goto can restore it. The mapping
+-- jumps to the list of whichever comparison owns the window it is pressed in.
+local function bind_goto(state, buf, lhs)
   if lhs == false or lhs == nil then
     return
   end
   if type(lhs) == "table" then
     for _, k in ipairs(lhs) do
-      bind_goto(state, buf, k, fn)
+      bind_goto(state, buf, k)
     end
     return
   end
-  local keys = state.mapped[buf] or {}
-  state.mapped[buf] = keys
-  if keys[lhs] == nil then
+  local binds = goto_binds[buf] or {}
+  goto_binds[buf] = binds
+  local entry = binds[lhs]
+  if not entry then
     local prev = vim.api.nvim_buf_call(buf, function()
       return vim.fn.maparg(lhs, "n", false, true)
     end)
-    keys[lhs] = prev.buffer == 1 and prev or false
+    entry = { saved = prev.buffer == 1 and prev or false, owners = {} }
+    binds[lhs] = entry
+    bind(buf, lhs, function()
+      local win = vim.api.nvim_get_current_win()
+      local fallback
+      for owner in pairs(entry.owners) do
+        if vim.tbl_contains(owner.diff_wins, win) then
+          return M.goto_list(owner)
+        end
+        fallback = fallback or owner
+      end
+      if fallback then
+        M.goto_list(fallback)
+      end
+    end)
   end
-  bind(buf, lhs, fn)
+  entry.owners[state] = true
+  state.mapped[buf] = state.mapped[buf] or {}
+  state.mapped[buf][lhs] = true
 end
 
 -- Extmark marking which difflist line is currently shown in the diff
@@ -221,17 +260,40 @@ local function open_pair(state, list_win, abs_a, abs_b, layout, goto_list_lhs)
   vim.o.equalalways = false
 
   local win_a, win_b
-  if wide then
-    vim.cmd("belowright vsplit")
-    win_a = vim.api.nvim_get_current_win()
-    show_file(win_a, abs_a)
-    if abs_b then
-      vim.cmd("belowright vsplit")
-      win_b = vim.api.nvim_get_current_win()
-      show_file(win_b, abs_b)
-    end
+  local created = {}
+  local function split(cmd, file)
+    vim.cmd(cmd)
+    local win = vim.api.nvim_get_current_win()
+    created[#created + 1] = win
+    show_file(win, file)
+    return win
+  end
 
+  -- A split can fail (e.g. E36 when there is no room): undo what was made and
+  -- put 'equalalways' back so a failed attempt leaves the layout untouched.
+  local ok, err = pcall(function()
+    win_a = split(wide and "belowright vsplit" or "belowright split", abs_a)
+    if abs_b then
+      win_b = split("belowright vsplit", abs_b)
+    end
+  end)
+  if not ok then
+    for _, win in ipairs(created) do
+      if vim.api.nvim_win_is_valid(win) then
+        pcall(vim.api.nvim_win_close, win, true)
+      end
+    end
     vim.o.equalalways = saved_equalalways
+    if vim.api.nvim_win_is_valid(list_win) then
+      vim.api.nvim_set_current_win(list_win)
+    end
+    return false, err
+  end
+
+  -- Restore equalalways before resizing: doing it afterwards would trigger an
+  -- immediate re-equalize pass that undoes the sizes set below.
+  vim.o.equalalways = saved_equalalways
+  if wide then
     local cfg = layout.wide
     local list_w = math.floor(avail_w * cfg.list / (cfg.list + cfg.a + cfg.b))
     vim.api.nvim_win_set_width(list_win, list_w)
@@ -240,19 +302,6 @@ local function open_pair(state, list_win, abs_a, abs_b, layout, goto_list_lhs)
       vim.api.nvim_win_set_width(win_a, a_w)
     end
   else
-    vim.cmd("belowright split")
-    win_a = vim.api.nvim_get_current_win()
-    show_file(win_a, abs_a)
-    if abs_b then
-      vim.cmd("belowright vsplit")
-      win_b = vim.api.nvim_get_current_win()
-      show_file(win_b, abs_b)
-    end
-
-    -- Same equalalways-restore-before-resize ordering as the wide branch:
-    -- restoring it after these nvim_win_set_height/width calls would trigger
-    -- an immediate re-equalize pass that undoes them.
-    vim.o.equalalways = saved_equalalways
     local cfg = layout.tall
     vim.api.nvim_win_set_height(list_win, cfg.list_height)
     if win_b then
@@ -286,13 +335,12 @@ local function open_pair(state, list_win, abs_a, abs_b, layout, goto_list_lhs)
   end
 
   for _, win in ipairs(state.diff_wins) do
-    bind_goto(state, vim.api.nvim_win_get_buf(win), goto_list_lhs, function()
-      M.goto_list(state)
-    end)
+    bind_goto(state, vim.api.nvim_win_get_buf(win), goto_list_lhs)
   end
 
   -- B is created last and would otherwise keep focus; always land in A.
   vim.api.nvim_set_current_win(win_a)
+  return true
 end
 
 -- Reuses already-open diff windows for a new entry instead of closing and
@@ -322,9 +370,7 @@ local function reuse_pair(state, wins, paths, goto_list_lhs)
   end
 
   for _, win in ipairs(wins) do
-    bind_goto(state, vim.api.nvim_win_get_buf(win), goto_list_lhs, function()
-      M.goto_list(state)
-    end)
+    bind_goto(state, vim.api.nvim_win_get_buf(win), goto_list_lhs)
   end
 
   vim.api.nvim_set_current_win(wins[1])
@@ -369,7 +415,11 @@ local function open_entry(state, list_win, entry, layout, goto_list_lhs)
     reuse_pair(state, existing, paths, goto_list_lhs)
   else
     close_diff_wins(state)
-    open_pair(state, list_win, paths[1], paths[2], layout, goto_list_lhs)
+    local opened, err = open_pair(state, list_win, paths[1], paths[2], layout, goto_list_lhs)
+    if not opened then
+      vim.notify("dirdiff: cannot open the diff: " .. tostring(err), vim.log.levels.ERROR)
+      return false
+    end
   end
 
   if warning then
