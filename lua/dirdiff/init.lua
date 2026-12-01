@@ -67,6 +67,7 @@ local function render_session(session, win)
     root_a = session.root_a,
     root_b = session.root_b,
     entries = session.entries,
+    warnings = session.warnings,
     sort = config.options.sort,
     keymaps = config.options.keymaps,
     layout = config.options.layout,
@@ -144,6 +145,43 @@ function M.goto_list()
   end
 end
 
+local function under(rel, prefix)
+  return prefix == "" or rel == prefix or rel:sub(1, #prefix + 1) == prefix .. "/"
+end
+
+-- Drops entries whose other side could not be listed (unreadable directory):
+-- their absence there is unknown, so they must not show as one-sided. Returns
+-- the remaining entries and display lines describing each failed directory.
+local function apply_scan_errors(entries, errs_a, errs_b, root_a, root_b)
+  local warnings = {}
+  for _, side in ipairs({ { "A", root_a, errs_a }, { "B", root_b, errs_b } }) do
+    for _, e in ipairs(side[3]) do
+      local where = e.rel == "" and side[2] or (side[2] .. "/" .. e.rel)
+      warnings[#warnings + 1] = string.format("%s: cannot read %s (%s)", side[1], where, e.err)
+    end
+  end
+  if #warnings == 0 then
+    return entries, warnings
+  end
+  local kept = {}
+  for _, entry in ipairs(entries) do
+    local unknown = false
+    -- "added" is only in A, so B's failures make it unknown; "deleted" the reverse.
+    local errs = entry.status == "added" and errs_b or (entry.status == "deleted" and errs_a or {})
+    for _, e in ipairs(errs) do
+      if under(path.compare_key(entry.rel), path.compare_key(e.rel)) then
+        unknown = true
+        break
+      end
+    end
+    if not unknown then
+      kept[#kept + 1] = entry
+    end
+  end
+  table.sort(warnings)
+  return kept, warnings
+end
+
 local function compare(session, root_a, root_b, refreshing)
   if is_comparing then
     vim.notify("dirdiff: a scan is already in progress", vim.log.levels.INFO)
@@ -166,7 +204,7 @@ local function compare(session, root_a, root_b, refreshing)
   session.root_a = root_a
   session.root_b = root_b
 
-  local snap_a, snap_b
+  local snap_a, snap_b, errs_a, errs_b
   local function try_render()
     if snap_a and snap_b then
       -- Confirm same-size/different-mtime candidates by content before
@@ -177,18 +215,21 @@ local function compare(session, root_a, root_b, refreshing)
         if refreshing and not session_open(session) then
           return
         end
-        session.entries = entries
+        session.entries, session.warnings = apply_scan_errors(entries, errs_a, errs_b, root_a, root_b)
+        if #session.warnings > 0 then
+          vim.notify("dirdiff: incomplete comparison\n" .. table.concat(session.warnings, "\n"), vim.log.levels.WARN)
+        end
         render_session(session, target_list_window(session))
       end)
     end
   end
 
-  scan.scan(root_a, config.options, function(s)
-    snap_a = s
+  scan.scan(root_a, config.options, function(s, errs)
+    snap_a, errs_a = s, errs
     try_render()
   end)
-  scan.scan(root_b, config.options, function(s)
-    snap_b = s
+  scan.scan(root_b, config.options, function(s, errs)
+    snap_b, errs_b = s, errs
     try_render()
   end)
 end

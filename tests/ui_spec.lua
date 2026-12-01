@@ -568,4 +568,35 @@ describe("dirdiff entries and mappings", function()
     press_enter_on_line(list_win, list_buf, "+ plain.txt")
     assert.equals(vim.uv.fs_realpath(base .. "/a/plain.txt"), vim.uv.fs_realpath(win_path(panes_of(list_win)[1])))
   end)
+
+  it("does not list files below an unreadable directory as one-sided, and says so", function()
+    local base = vim.fn.tempname()
+    for _, side in ipairs({ "a", "b" }) do
+      vim.fn.mkdir(base .. "/" .. side .. "/sub", "p")
+      vim.fn.writefile({ "same" }, base .. "/" .. side .. "/sub/x.txt")
+    end
+    vim.fn.system({ "chmod", "000", base .. "/b/sub" })
+    local list_win, list_buf = open_roots(base .. "/a", base .. "/b")
+    vim.fn.system({ "chmod", "755", base .. "/b/sub" })
+
+    assert.is_false(has_line(list_buf, "+ sub/x.txt"))
+    assert.is_true(has_line(list_buf, "Incomplete comparison:"))
+    local found = false
+    for _, l in ipairs(list_lines(list_buf)) do
+      found = found or (l:find("B: cannot read " .. base .. "/b/sub", 1, true) ~= nil)
+    end
+    assert.is_true(found)
+    assert.is_not_nil(list_win)
+
+    -- Control: readable -> no differences and no warning.
+    open_roots(base .. "/a", base .. "/b")
+    local list_win2 = vim.api.nvim_get_current_win()
+    vim.wait(1000, function()
+      return not has_line(vim.api.nvim_win_get_buf(list_win2), "Incomplete comparison:")
+    end, 10)
+    local list_buf2 = vim.api.nvim_win_get_buf(list_win2)
+    assert.is_true(has_line(list_buf2, "No differences."))
+    assert.is_false(has_line(list_buf2, "Incomplete comparison:"))
+    assert.is_not_nil(list_win2)
+  end)
 end)

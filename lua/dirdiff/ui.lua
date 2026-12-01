@@ -5,9 +5,6 @@ local M = {}
 
 local ns = vim.api.nvim_create_namespace("dirdiff")
 
--- Lines before the first grouped item: "A: ...", "B: ...", "Sort: ...", "".
-local PRELUDE = 4
-
 local SYMBOLS = { added = "+ ", deleted = "- ", modified = "~ ", equal = "= " }
 local GROUPS = {
   added = "DirDiffAdded",
@@ -429,8 +426,18 @@ function M.render(ctx)
     "A: " .. ctx.root_a,
     "B: " .. ctx.root_b,
     sort_line,
-    "",
   }
+  -- Scan failures: the comparison is incomplete for these directories.
+  local warnings = ctx.warnings or {}
+  if #warnings > 0 then
+    lines[#lines + 1] = "Incomplete comparison:"
+    for _, w in ipairs(warnings) do
+      lines[#lines + 1] = "  " .. display(w)
+    end
+  end
+  lines[#lines + 1] = ""
+  -- Lines before the first grouped item.
+  local PRELUDE = #lines
   local line_map = {} -- 1-indexed buffer line -> entry
   local fold_display = {} -- 1-indexed buffer line -> header text (sans arrow)
 

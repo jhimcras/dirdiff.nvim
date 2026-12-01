@@ -13,6 +13,12 @@ local M = {}
 -- because it only calls vim.uv, not the Vim API. Returns nil on any failure.
 local function read_file_sync(fpath)
   local uv = vim.uv
+  -- Opening a FIFO (or device) blocks until a peer shows up, which would freeze
+  -- the editor, so only regular files are ever opened.
+  local st = uv.fs_stat(fpath)
+  if not st or st.type ~= "file" then
+    return nil
+  end
   local fd = uv.fs_open(fpath, "r", 420) -- 0644
   if not fd then
     return nil
@@ -48,7 +54,10 @@ local function compile_excludes(globs)
 end
 
 -- root: directory to scan. opts.exclude: list of glob patterns.
--- on_done(snapshot) is called once, on the main loop.
+-- on_done(snapshot, errors) is called once, on the main loop. `errors` lists
+-- directories that could not be listed as { rel = <path relative to root, ""
+-- for the root>, err = <message> }; files below them are missing from the
+-- snapshot without being known to be absent.
 function M.scan(root, opts, on_done)
   local uv = vim.uv
   root = path.absolute(root)
@@ -62,6 +71,7 @@ function M.scan(root, opts, on_done)
   end
 
   local snapshot = {}
+  local errors = {}
   local pending = 0
   local done = false
 
@@ -69,7 +79,7 @@ function M.scan(root, opts, on_done)
     if pending == 0 and not done then
       done = true
       vim.schedule(function()
-        on_done(snapshot)
+        on_done(snapshot, errors)
       end)
     end
   end
@@ -98,6 +108,7 @@ function M.scan(root, opts, on_done)
     pending = pending + 1
     uv.fs_scandir(dir, function(err, handle)
       if err or not handle then
+        errors[#errors + 1] = { rel = rel_prefix, err = err or "cannot read directory" }
         pending = pending - 1
         return finish()
       end
