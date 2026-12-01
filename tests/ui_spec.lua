@@ -712,4 +712,28 @@ describe("dirdiff entries and mappings", function()
       end)
     end
   end)
+
+  it("a sort toggle re-renders the current list at once and other lists when their tab is entered", function()
+    local root_a, root_b = make_roots({ { rel = "sub/x.txt", content_a = "left side", content_b = "r" } })
+    local win1 = open_roots(root_a, root_b)
+    vim.cmd("tabprevious")
+    local win2 = open_roots(root_a, root_b)
+    local tab1, tab2 = vim.api.nvim_win_get_tabpage(win1), vim.api.nvim_win_get_tabpage(win2)
+    assert.are_not.equal(tab1, tab2)
+    vim.api.nvim_set_current_win(win2)
+    local old = config.options.sort.separation
+
+    dirdiff.toggle_separation()
+    local new = require("dirdiff.group").next_separation(old)
+
+    local function sort_line(win)
+      return vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 2, 3, false)[1]
+    end
+    assert.is_true(sort_line(win2):find(new, 1, true) ~= nil)
+
+    vim.api.nvim_set_current_tabpage(tab1)
+    assert.is_true(sort_line(win1):find(new, 1, true) ~= nil)
+    assert.is_true(has_line(vim.api.nvim_win_get_buf(win1), "~ sub/x.txt"))
+    assert.equals("dirdiff", vim.bo[vim.api.nvim_win_get_buf(win1)].filetype)
+  end)
 end)

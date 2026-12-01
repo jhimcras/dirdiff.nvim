@@ -79,6 +79,7 @@ local function render_session(session, win)
     on_toggle_equal = M.toggle_equal,
     on_toggle_diff_first = M.toggle_diff_first,
   })
+  session.stale = false
   if not vim.tbl_contains(sessions, session) then
     sessions[#sessions + 1] = session
   end
@@ -99,16 +100,22 @@ local function target_list_window(session)
 end
 
 -- Mutates config.options.sort (so the change persists as the session
--- default) and re-renders every open result list in place, in whichever
--- tab it is, without triggering a re-scan. Never hijacks an unrelated
--- window.
+-- default) and re-renders the result list the user is looking at (the one in
+-- the current tab, else the most recent) in place, without a re-scan. Rendering
+-- a large list is costly, so every other open list is only marked stale and is
+-- re-rendered when its tab is entered. Never hijacks an unrelated window.
 local function apply_toggle(mutate)
   mutate()
+  local visible = default_session()
   local rendered = false
   for _, session in ipairs(live_sessions()) do
     local winid = vim.fn.win_findbuf(session.ui.buf)[1]
     if winid then
-      render_session(session, winid)
+      if session == visible then
+        render_session(session, winid)
+      else
+        session.stale = true
+      end
       rendered = true
     end
   end
@@ -116,6 +123,20 @@ local function apply_toggle(mutate)
     vim.notify("dirdiff: setting saved for the next :DirDiff", vim.log.levels.INFO)
   end
 end
+
+-- Re-renders a list left stale by a toggle once its tab is shown.
+vim.api.nvim_create_autocmd("TabEnter", {
+  group = vim.api.nvim_create_augroup("dirdiff_stale", { clear = true }),
+  callback = function()
+    local session = current_session()
+    if session and session.stale then
+      local winid = vim.fn.win_findbuf(session.ui.buf)[1]
+      if winid and vim.api.nvim_win_get_tabpage(winid) == vim.api.nvim_get_current_tabpage() then
+        render_session(session, winid)
+      end
+    end
+  end,
+})
 
 function M.toggle_separation()
   apply_toggle(function()
