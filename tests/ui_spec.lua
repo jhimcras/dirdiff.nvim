@@ -816,3 +816,42 @@ describe("dirdiff entries and mappings", function()
     assert(ok, err)
   end)
 end)
+
+describe("dirdiff .gitignore with a UTF-8 BOM", function()
+  after_each(function()
+    vim.cmd("tabfirst")
+    pcall(vim.cmd, "tabonly!")
+  end)
+
+  for _, bom in ipairs({ "\239\187\191", "" }) do
+    it("applies every rule " .. (bom == "" and "without" or "with") .. " a BOM", function()
+      local base = vim.fn.tempname()
+      vim.fn.mkdir(base .. "/a", "p")
+      vim.fn.mkdir(base .. "/b", "p")
+      for _, f in ipairs({ "first.txt", "second.txt", "visible.txt" }) do
+        vim.fn.writefile({ "payload" }, base .. "/a/" .. f)
+      end
+      local fd = assert(io.open(base .. "/a/.gitignore", "wb"))
+      fd:write(bom .. "first.txt\nsecond.txt\n")
+      fd:close()
+
+      local _, list_buf = open_roots(base .. "/a", base .. "/b")
+      wait_for_line(list_buf, "+ visible.txt")
+      local lines = list_lines(list_buf)
+      local start = assert(vim.iter(ipairs(lines)):find(function(_, l)
+        return vim.startswith(l, "A only")
+      end))
+      assert.same({ "+ .gitignore", "+ visible.txt" }, vim.list_slice(lines, start + 1))
+
+      -- The excluded set matches git's own verdict on the same fixture.
+      if vim.fn.executable("git") == 1 then
+        vim.fn.system({ "git", "-C", base .. "/a", "init", "-q" })
+        local out = vim.fn.systemlist({
+          "git", "-C", base .. "/a", "check-ignore", "--",
+          "first.txt", "second.txt", "visible.txt", ".gitignore",
+        })
+        assert.same({ "first.txt", "second.txt" }, out)
+      end
+    end)
+  end
+end)

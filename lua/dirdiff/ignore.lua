@@ -66,6 +66,10 @@ local function segment_to_lua(seg)
         if posix and POSIX_CLASSES[posix] then
           cls = cls .. POSIX_CLASSES[posix]
           j = j + #posix + 4
+        elseif cc == "\\" and j < n then -- backslash escapes the next class member
+          local nc = seg:sub(j + 1, j + 1)
+          cls = cls .. (nc:match("%w") and nc or ("%" .. nc))
+          j = j + 2
         else
           cls = cls .. (cc == "%" and "%%" or cc)
           j = j + 1
@@ -156,6 +160,7 @@ end
 
 local function parse_gitignore(text)
   local rules = {}
+  text = text:gsub("^\239\187\191", "") -- git skips a leading UTF-8 BOM
   for _, line in ipairs(vim.split(text, "\n", { plain = true })) do
     local rule = compile_line(line)
     if rule then

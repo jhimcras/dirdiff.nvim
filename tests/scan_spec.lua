@@ -158,6 +158,19 @@ describe("dirdiff.scan", function()
     end
   end)
 
+  it("treats an escaped - in a .gitignore class as a literal, not a range", function()
+    for rule, want in pairs({ ["[a\\-c].log"] = "-.log", ["[a-c].log"] = "b.log" }) do
+      local root = tmproot()
+      write_file(root .. "/.gitignore", rule .. "\n")
+      write_file(root .. "/-.log", "payload\n")
+      write_file(root .. "/b.log", "payload\n")
+      local snap = run_scan(root, { ignore_files = { ".gitignore" } })
+      local keep = want == "-.log" and "b.log" or "-.log"
+      assert.is_nil(snap[want], rule)
+      assert.is_not_nil(snap[keep], rule)
+    end
+  end)
+
   it("does not block on a FIFO .gitignore", function()
     local root = tmproot()
     write_file(root .. "/x.txt", "x")
