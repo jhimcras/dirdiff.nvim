@@ -26,6 +26,11 @@ function M.join(a, b)
   return vim.fs.joinpath(a, b)
 end
 
+-- Characters fnameescape() backslash-escapes in completed file names. On
+-- Windows only the space is unescaped, since a backslash there is usually a
+-- path separator.
+local escaped = is_win and " " or " \t\n*?[{`$\\%#'\"|!<"
+
 -- Splits a raw :DirDiff argument string into fields. A field may be wrapped
 -- in matching double or single quotes, which lets Windows paths containing
 -- spaces be passed as one argument; the quotes are stripped and backslashes
@@ -50,14 +55,16 @@ function M.parse_args(argstr)
         i = len + 1
       end
     else
-      -- "\ " (as produced by directory completion) is a literal space;
-      -- any other backslash stays as-is (Windows separators).
+      -- Directory completion escapes special characters fnameescape-style
+      -- ("\ ", "\'", ...); such a backslash is dropped. Any other backslash
+      -- stays as-is (Windows separators).
       local buf = {}
       local j = i
       while j <= len do
         local ch = argstr:sub(j, j)
-        if ch == "\\" and argstr:sub(j + 1, j + 1) == " " then
-          buf[#buf + 1] = " "
+        local nx = argstr:sub(j + 1, j + 1)
+        if ch == "\\" and nx ~= "" and escaped:find(nx, 1, true) then
+          buf[#buf + 1] = nx
           j = j + 2
         elseif ch:match("%s") then
           break

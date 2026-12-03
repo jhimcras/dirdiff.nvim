@@ -39,6 +39,23 @@ describe("dirdiff.path", function()
     assert.same({ [[d:\Source\x]], "y" }, path.parse_args([[d:\Source\x y]]))
   end)
 
+  it("parse_args unescapes a completed leading single quote to the real path", function()
+    if path.is_windows() then
+      return
+    end
+    local root = vim.fn.tempname()
+    local dir = root .. "/'draft"
+    vim.fn.mkdir(dir, "p")
+    -- Directory completion inserts `\'draft/`, as fnameescape() does.
+    local completed = vim.fn.fnameescape(dir) .. "/"
+    assert.equals(root .. [[/\'draft/]], completed)
+    local args = path.parse_args(completed .. " b")
+    assert.same({ dir .. "/", "b" }, args)
+    assert.equals(1, vim.fn.isdirectory(args[1]))
+    assert.same({ "'draft/", "b" }, path.parse_args([[\'draft/ b]]))
+    vim.fn.delete(root, "rf")
+  end)
+
   it("parse_args supports single quotes too", function()
     assert.same({ "a b", "c" }, path.parse_args("'a b' c"))
   end)
