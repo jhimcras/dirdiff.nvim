@@ -51,6 +51,8 @@ end
 --            two when both sides exist), so the next selection can reuse or
 --            replace them instead of accumulating splits
 --   mark     { buf, id } extmark of the line currently shown in the panes
+--   current_rel  rel of the entry shown in the panes (re-marked on re-render)
+--   line_map  current buffer's line -> entry (to keep the cursor's entry)
 --   mapped   buf -> lhs -> previous buffer-local mapping (or false) that the
 --            goto-list binding on a diff pane buffer replaced
 -- Keeping this per comparison (not module-global) stops one comparison's
@@ -348,7 +350,22 @@ end
 -- re-triggering open_pair's split/resize (and the size-squeeze it can
 -- suffer from other tab windows) on every navigation.
 local function reuse_pair(state, wins, paths, goto_list_lhs)
-  -- Restore mappings on the buffers about to leave the panes.
+  -- Swap the buffers first: a pane can refuse to leave its buffer (E37,
+  -- unsaved changes with 'nohidden'). Then the panes already swapped go back
+  -- and the current diff and its mappings are left as they were.
+  local prev = {}
+  for i, win in ipairs(wins) do
+    prev[i] = vim.api.nvim_win_get_buf(win)
+    local ok, err = pcall(show_file, win, paths[i])
+    if not ok then
+      for j = 1, i - 1 do
+        vim.api.nvim_win_set_buf(wins[j], prev[j])
+      end
+      return false, err
+    end
+  end
+
+  -- Restore mappings on the buffers that left the panes.
   unbind_goto(state)
   -- Window-local `diffoff` on our panes only: `diffoff!` would also turn
   -- off diff mode in unrelated windows of the same tab.
@@ -356,9 +373,6 @@ local function reuse_pair(state, wins, paths, goto_list_lhs)
     vim.api.nvim_win_call(win, function()
       vim.cmd("diffoff")
     end)
-  end
-  for i, win in ipairs(wins) do
-    show_file(win, paths[i])
   end
 
   if #wins == 2 then
@@ -374,6 +388,7 @@ local function reuse_pair(state, wins, paths, goto_list_lhs)
   end
 
   vim.api.nvim_set_current_win(wins[1])
+  return true
 end
 
 -- Open the diff/file for an entry inside list_win's tab, re-validating
@@ -412,7 +427,11 @@ local function open_entry(state, list_win, entry, layout, goto_list_lhs)
   local existing = valid_wins(state.diff_wins)
   if #existing == #paths then
     state.diff_wins = existing
-    reuse_pair(state, existing, paths, goto_list_lhs)
+    local switched, err = reuse_pair(state, existing, paths, goto_list_lhs)
+    if not switched then
+      vim.notify("dirdiff: save the changed file before opening another one: " .. tostring(err), vim.log.levels.WARN)
+      return false
+    end
   else
     close_diff_wins(state)
     local opened, err = open_pair(state, list_win, paths[1], paths[2], layout, goto_list_lhs)
@@ -538,6 +557,13 @@ function M.render(ctx)
   vim.bo[buf].modified = false
 
   local target_win = ctx.win or 0
+  -- A re-render (sort toggle, refresh) keeps the cursor on the entry it was on.
+  local cursor_rel
+  if state.line_map and vim.api.nvim_win_get_buf(target_win) == state.buf then
+    local old = state.line_map[vim.api.nvim_win_get_cursor(target_win)[1]]
+    cursor_rel = old and old.rel
+  end
+  state.line_map = line_map
   -- Make buf the current result buffer *before* it replaces the old one in
   -- the window: the old buffer's wipeout is then recognised as a re-render
   -- (not a close) and leaves the diff panes alone.
@@ -585,6 +611,17 @@ function M.render(ctx)
     end)
   end
 
+  -- The entry still shown in the diff panes stays marked at its new line.
+  local shown = #valid_wins(state.diff_wins) > 0
+  for lnum, e in pairs(line_map) do
+    if e.rel == cursor_rel then
+      vim.api.nvim_win_set_cursor(target_win, { lnum, 0 })
+    end
+    if shown and e.rel == state.current_rel then
+      mark_current_line(state, buf, lnum, #lines[lnum])
+    end
+  end
+
   local function map(lhs, fn)
     bind(buf, lhs, fn)
   end
@@ -598,6 +635,7 @@ function M.render(ctx)
       local opened = open_entry(state, vim.api.nvim_get_current_win(), entry, ctx.layout, keymaps.goto_list)
       if opened then
         mark_current_line(state, buf, lnum, #lines[lnum])
+        state.current_rel = entry.rel
       end
     end
   end)

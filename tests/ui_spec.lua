@@ -736,4 +736,83 @@ describe("dirdiff entries and mappings", function()
     assert.is_true(has_line(vim.api.nvim_win_get_buf(win1), "~ sub/x.txt"))
     assert.equals("dirdiff", vim.bo[vim.api.nvim_win_get_buf(win1)].filetype)
   end)
+
+  it("gd keeps the open entry marked and under the cursor at its new row", function()
+    local root_a, root_b = make_roots({ { rel = "x.txt", content_a = "left", content_b = "right side" } })
+    vim.fn.writefile({ "A only" }, root_a .. "/extra.txt")
+    local list_win, list_buf = open_roots(root_a, root_b)
+    press_enter_on_line(list_win, list_buf, "~ x.txt")
+    local panes = panes_of(list_win)
+    assert.equals(2, #panes)
+    local paths = { win_path(panes[1]), win_path(panes[2]) }
+    local old_row = modified_lnum(list_buf, "x.txt")
+
+    press("gl")
+    assert.equals(list_win, vim.api.nvim_get_current_win())
+    vim.api.nvim_win_set_cursor(list_win, { old_row, 0 })
+    press("gd")
+
+    local buf = vim.api.nvim_win_get_buf(list_win)
+    local row = modified_lnum(buf, "x.txt")
+    assert.is_true(row < old_row, "Diff group moved first")
+    assert.same(panes, panes_of(list_win))
+    assert.same(paths, { win_path(panes[1]), win_path(panes[2]) })
+    assert.is_true(vim.wo[panes[1]].diff and vim.wo[panes[2]].diff)
+    local current = {}
+    local ns = vim.api.nvim_create_namespace("dirdiff")
+    for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
+      if m[4].hl_group == "DirDiffCurrent" then
+        current[#current + 1] = m[2] + 1
+      end
+    end
+    assert.same({ row }, current)
+    assert.equals(row, vim.api.nvim_win_get_cursor(list_win)[1])
+  end)
+
+  it("a switch refused for unsaved changes keeps the current diff, and works after saving", function()
+    local root_a, root_b = make_roots({
+      { rel = "x.txt", content_a = "left x", content_b = "right side x" },
+      { rel = "y.txt", content_a = "left y", content_b = "right side y" },
+    })
+    local list_win, list_buf = open_roots(root_a, root_b)
+    press_enter_on_line(list_win, list_buf, "~ x.txt")
+    local panes = panes_of(list_win)
+    assert.equals(2, #panes)
+    local paths = { win_path(panes[1]), win_path(panes[2]) }
+    local saved_hidden = vim.o.hidden
+    vim.o.hidden = false
+    local ok, err = pcall(function()
+      vim.api.nvim_set_current_win(panes[1])
+      press("IEDIT <Esc>")
+      press("gl")
+      assert.equals(list_win, vim.api.nvim_get_current_win())
+
+      vim.cmd("messages clear")
+      press_enter_on_line(list_win, list_buf, "~ y.txt")
+
+      local messages = vim.fn.execute("messages")
+      assert.is_true(messages:find("dirdiff: save", 1, true) ~= nil)
+      assert.is_nil(messages:find("E5108", 1, true))
+      assert.same(panes, panes_of(list_win))
+      assert.same(paths, { win_path(panes[1]), win_path(panes[2]) })
+      assert.is_true(vim.wo[panes[1]].diff and vim.wo[panes[2]].diff)
+      assert.equals("EDIT left x", vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(panes[1]), 0, 1, false)[1])
+      assert.is_true(vim.bo[vim.api.nvim_win_get_buf(panes[1])].modified)
+      for _, w in ipairs(panes) do
+        vim.api.nvim_set_current_win(w)
+        press("gl")
+        assert.equals(list_win, vim.api.nvim_get_current_win())
+      end
+
+      vim.api.nvim_win_call(panes[1], function()
+        vim.cmd("write")
+      end)
+      press_enter_on_line(list_win, list_buf, "~ y.txt")
+      assert.equals(vim.uv.fs_realpath(root_a .. "/y.txt"), vim.uv.fs_realpath(win_path(panes[1])))
+      assert.equals(vim.uv.fs_realpath(root_b .. "/y.txt"), vim.uv.fs_realpath(win_path(panes[2])))
+      assert.is_true(vim.wo[panes[1]].diff and vim.wo[panes[2]].diff)
+    end)
+    vim.o.hidden = saved_hidden
+    assert(ok, err)
+  end)
 end)
