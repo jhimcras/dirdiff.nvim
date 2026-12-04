@@ -183,6 +183,55 @@ describe("dirdiff.scan", function()
     assert.is_not_nil(snap["x.txt"])
   end)
 
+  it("runs scheduled editor callbacks while matching many ignore rules", function()
+    local root = tmproot()
+    local rules = {}
+    for i = 1, 2000 do
+      rules[#rules + 1] = string.format("generated-%04d-*.txt", i)
+    end
+    rules[#rules + 1] = "skip-*.txt"
+    rules[#rules + 1] = "!skip-keep.txt"
+    write_file(root .. "/.gitignore", table.concat(rules, "\n") .. "\n")
+    local want = { [".gitignore"] = true, ["skip-keep.txt"] = true }
+    for i = 1, 500 do
+      local name = string.format("source-%03d.txt", i)
+      write_file(root .. "/" .. name, "")
+      want[name] = true
+    end
+    write_file(root .. "/skip-1.txt", "")
+    write_file(root .. "/skip-keep.txt", "")
+
+    -- Schedule an editor callback from the first rule match; it must run while
+    -- entries are still being classified, not after the whole directory.
+    local ignore = require("dirdiff.ignore")
+    local orig = ignore.matches
+    local calls, calls_at_tick, result = 0, nil, nil
+    ignore.matches = function(...)
+      calls = calls + 1
+      if calls == 1 then
+        vim.schedule(function()
+          calls_at_tick = calls
+        end)
+      end
+      return orig(...)
+    end
+    scan.scan(root, { ignore_files = { ".gitignore" } }, function(snap)
+      result = snap
+    end)
+    vim.wait(10000, function()
+      return result ~= nil
+    end, 10)
+    ignore.matches = orig
+
+    assert.is_not_nil(calls_at_tick)
+    assert.is_true(calls_at_tick < calls, calls_at_tick .. " of " .. calls)
+    local got = {}
+    for key in pairs(result) do
+      got[key] = true
+    end
+    assert.same(want, got)
+  end)
+
   it("reports directories that cannot be listed", function()
     local root = tmproot()
     write_file(root .. "/sub/x.txt", "x")

@@ -9,6 +9,9 @@ local ignore = require("dirdiff.ignore")
 
 local M = {}
 
+-- Longest stretch of entry processing before yielding to the event loop.
+local SLICE_NS = 10 * 1000 * 1000
+
 -- Read a (small) file synchronously via libuv. Safe in a fast event context
 -- because it only calls vim.uv, not the Vim API. Returns nil on any failure.
 local function read_file_sync(fpath)
@@ -143,34 +146,46 @@ function M.scan(root, opts, on_done)
         end
       end
 
-      for _, e in ipairs(entries) do
-        local name, typ = e.name, e.typ
-        if not is_excluded(name) then
-          local rel = rel_prefix == "" and name or (rel_prefix .. "/" .. name)
-          local is_dir = typ == "directory"
-          if not ignore.matches(stack, rel, is_dir) then
-            local abs = dir .. "/" .. name
-            if is_dir then
-              walk(abs, rel, stack)
-            else
-              -- file, symlink, or unknown type: stat to obtain metadata and
-              -- resolve. Only regular files are recorded; symlinked/unknown
-              -- directories are not followed (spec: symlink loops out of scope).
-              pending = pending + 1
-              uv.fs_stat(abs, function(serr, stat)
-                if not serr and stat and stat.type == "file" then
-                  record_file(rel, abs, stat)
-                end
-                pending = pending - 1
-                finish()
-              end)
+      -- Classify entries in time slices, yielding to the event loop between
+      -- them: matching many entries against many ignore rules can otherwise
+      -- block input for seconds. `pending` still counts this directory, so the
+      -- scan cannot finish until the last slice is done.
+      local i = 1
+      local function process()
+        local deadline = uv.hrtime() + SLICE_NS
+        while i <= #entries do
+          local name, typ = entries[i].name, entries[i].typ
+          i = i + 1
+          if not is_excluded(name) then
+            local rel = rel_prefix == "" and name or (rel_prefix .. "/" .. name)
+            local is_dir = typ == "directory"
+            if not ignore.matches(stack, rel, is_dir) then
+              local abs = dir .. "/" .. name
+              if is_dir then
+                walk(abs, rel, stack)
+              else
+                -- file, symlink, or unknown type: stat to obtain metadata and
+                -- resolve. Only regular files are recorded; symlinked/unknown
+                -- directories are not followed (spec: symlink loops out of scope).
+                pending = pending + 1
+                uv.fs_stat(abs, function(serr, stat)
+                  if not serr and stat and stat.type == "file" then
+                    record_file(rel, abs, stat)
+                  end
+                  pending = pending - 1
+                  finish()
+                end)
+              end
             end
           end
+          if i <= #entries and uv.hrtime() > deadline then
+            return vim.schedule(process)
+          end
         end
+        pending = pending - 1
+        finish()
       end
-
-      pending = pending - 1
-      finish()
+      process()
     end)
   end
 
