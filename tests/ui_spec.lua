@@ -627,6 +627,41 @@ describe("dirdiff entries and mappings", function()
     assert(ok, err)
   end)
 
+  it("resolves `..` after a symlink against the link target, like the OS", function()
+    if require("dirdiff.path").is_windows() then
+      return
+    end
+    local base = vim.fn.tempname()
+    for _, d in ipairs({ "entry", "target/child", "right" }) do
+      vim.fn.mkdir(base .. "/fixture/" .. d, "p")
+    end
+    assert(vim.uv.fs_symlink("../target/child", base .. "/fixture/entry/jump"))
+    vim.fn.writefile({ "lexical parent" }, base .. "/fixture/entry/wrong.txt")
+    vim.fn.writefile({ "filesystem parent" }, base .. "/fixture/target/actual.txt")
+    vim.cmd("runtime plugin/dirdiff.lua")
+    local old_cwd = vim.fn.getcwd()
+    assert(vim.uv.chdir(base))
+    local ok, err = pcall(function()
+      local function lines_for(cmd)
+        config.setup({})
+        vim.cmd(cmd)
+        vim.wait(500, function()
+          return vim.bo.filetype == "dirdiff"
+        end, 10)
+        local lines = list_lines(vim.api.nvim_get_current_buf())
+        vim.cmd("tabfirst")
+        pcall(vim.cmd, "tabonly!")
+        return lines
+      end
+      local via_link = lines_for("DirDiff fixture/entry/jump/.. fixture/right")
+      assert.is_true(vim.tbl_contains(via_link, "+ actual.txt"))
+      assert.is_false(vim.tbl_contains(via_link, "+ wrong.txt"))
+      assert.same(lines_for("DirDiff fixture/target fixture/right"), via_link)
+    end)
+    vim.uv.chdir(old_cwd)
+    assert(ok, err)
+  end)
+
   it("opens only the A file and says so when B became a directory", function()
     local root_a, root_b = make_roots({ { rel = "x.txt", content_a = "left", content_b = "right side" } })
     local list_win, list_buf = open_roots(root_a, root_b)
