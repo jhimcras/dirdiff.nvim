@@ -27,6 +27,39 @@ describe("dirdiff.ignore", function()
     assert.is_true(ignored("[!\\-].log\n", "x.log"))
   end)
 
+  it("handles class ranges with escaped or Lua-special endpoints like git", function()
+    -- Expectations taken from `git check-ignore --no-index` (git 2.56.0).
+    local names = { "-.log", "+.log", ",.log", "..log", "%.log", "&.log", "'.log", "*.log", "$.log", "#.log", "a.log" }
+    local cases = {
+      ["[\\--/].log"] = { "-.log", "..log" },
+      ["[+-\\-].log"] = { "-.log", "+.log", ",.log" },
+      ["[%-+].log"] = { "+.log", "%.log", "&.log", "'.log", "*.log" },
+      ["[\\%-+].log"] = { "+.log", "%.log", "&.log", "'.log", "*.log" },
+      ["[$-%].log"] = { "%.log", "$.log" },
+      ["[#-\\%].log"] = { "%.log", "$.log", "#.log" },
+      ["[!%-+].log"] = { "-.log", ",.log", "..log", "$.log", "#.log", "a.log" },
+    }
+    for rule, want in pairs(cases) do
+      local got = {}
+      for _, name in ipairs(names) do
+        if ignored(rule .. "\n", name) then
+          got[#got + 1] = name
+        end
+      end
+      table.sort(got)
+      table.sort(want)
+      assert.same(want, got, rule)
+    end
+    -- A leading ] can start a range; a reversed range matches only its start.
+    assert.is_true(ignored("[]-a].log\n", "^.log"))
+    assert.is_false(ignored("[]-a].log\n", "-.log"))
+    assert.is_true(ignored("[z-a].log\n", "z.log"))
+    assert.is_false(ignored("[z-a].log\n", "b.log"))
+    -- A slash inside a class does not split the pattern, but still anchors it.
+    assert.is_true(ignored("[a/b].log\n", "b.log"))
+    assert.is_false(ignored("[a/b].log\n", "x/a.log"))
+  end)
+
   it("skips a UTF-8 BOM at the start of the file", function()
     assert.is_true(ignored("\239\187\191first.txt\nsecond.txt\n", "first.txt"))
     assert.is_true(ignored("\239\187\191first.txt\nsecond.txt\n", "second.txt"))

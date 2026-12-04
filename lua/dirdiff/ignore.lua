@@ -30,10 +30,81 @@ local POSIX_CLASSES = {
   print = "%g ",
 }
 
--- Translate a single gitignore path segment (no "/") into an anchored Lua
--- pattern matching one path component. Within a segment `*` matches any run of
--- non-separators, `?` a single non-separator, and `[...]` is a character class
--- (leading `!` negation becomes `^`).
+-- Parse the `[...]` class starting at `s[i]` (the `[`). Returns the equivalent
+-- Lua class and the index just past the closing `]`, or nil if unterminated.
+local function parse_class(s, i)
+  local n = #s
+  local j = i + 1
+  local cls = "["
+  if s:sub(j, j) == "!" or s:sub(j, j) == "^" then
+    cls = "[^"
+    j = j + 1
+  end
+  local first = j -- a ] right after [ or [! is a literal member
+  while j <= n and (j == first or s:sub(j, j) ~= "]") do
+    local cc = s:sub(j, j)
+    local posix = cc == "[" and s:match("^%[:(%a+):%]", j)
+    if posix and POSIX_CLASSES[posix] then
+      cls = cls .. POSIX_CLASSES[posix]
+      j = j + #posix + 4
+    else
+      -- One member, optionally a range; either endpoint may be escaped.
+      local lo = cc
+      if cc == "\\" and j < n then
+        j = j + 1
+        lo = s:sub(j, j)
+      end
+      j = j + 1
+      local hi = lo
+      if s:sub(j, j) == "-" and j < n and s:sub(j + 1, j + 1) ~= "]" then
+        j = j + 1
+        if s:sub(j, j) == "\\" and j < n then
+          j = j + 1
+        end
+        hi = s:sub(j, j)
+        j = j + 1
+      end
+      -- Expand by byte value: Lua cannot use %x escapes as range endpoints.
+      -- A reversed range matches only its start, as in git's wildmatch.
+      for b = lo:byte(), math.max(lo:byte(), hi:byte()) do
+        local ch = string.char(b)
+        cls = cls .. (ch:match("%w") and ch or ("%" .. ch))
+      end
+    end
+  end
+  if j > n then
+    return nil
+  end
+  return cls .. "]", j + 1
+end
+
+-- Split a gitignore pattern on "/" outside character classes (git lets a
+-- class such as `[\--/]` contain a slash).
+local function split_segments(line)
+  local segs, start, i, n = {}, 1, 1, #line
+  while i <= n do
+    local c = line:sub(i, i)
+    if c == "\\" then
+      i = i + 2
+    elseif c == "[" then
+      local _, nxt = parse_class(line, i)
+      i = nxt or i + 1
+    elseif c == "/" then
+      segs[#segs + 1] = line:sub(start, i - 1)
+      start = i + 1
+      i = i + 1
+    else
+      i = i + 1
+    end
+  end
+  segs[#segs + 1] = line:sub(start)
+  return segs
+end
+
+-- Translate a single gitignore path segment (no "/" outside classes) into an
+-- anchored Lua pattern matching one path component. Within a segment `*`
+-- matches any run of non-separators, `?` a single non-separator, and `[...]` is
+-- a character class (leading `!` negation becomes `^`).
 local function segment_to_lua(seg)
   local out = { "^" }
   local i, n = 1, #seg
@@ -50,37 +121,13 @@ local function segment_to_lua(seg)
       out[#out + 1] = "[^/]"
       i = i + 1
     elseif c == "[" then
-      local j = i + 1
-      local cls = "["
-      if seg:sub(j, j) == "!" or seg:sub(j, j) == "^" then
-        cls = "[^"
-        j = j + 1
-      end
-      if seg:sub(j, j) == "]" then -- literal ] as first class member
-        cls = cls .. "%]"
-        j = j + 1
-      end
-      while j <= n and seg:sub(j, j) ~= "]" do
-        local cc = seg:sub(j, j)
-        local posix = cc == "[" and seg:match("^%[:(%a+):%]", j)
-        if posix and POSIX_CLASSES[posix] then
-          cls = cls .. POSIX_CLASSES[posix]
-          j = j + #posix + 4
-        elseif cc == "\\" and j < n then -- backslash escapes the next class member
-          local nc = seg:sub(j + 1, j + 1)
-          cls = cls .. (nc:match("%w") and nc or ("%" .. nc))
-          j = j + 2
-        else
-          cls = cls .. (cc == "%" and "%%" or cc)
-          j = j + 1
-        end
-      end
-      if j > n then -- unterminated: treat '[' as literal
+      local cls, nxt = parse_class(seg, i)
+      if cls then
+        out[#out + 1] = cls
+        i = nxt
+      else -- unterminated: treat '[' as literal
         out[#out + 1] = "%["
         i = i + 1
-      else
-        out[#out + 1] = cls .. "]"
-        i = j + 1
       end
     else
       out[#out + 1] = MAGIC:find(c, 1, true) and ("%" .. c) or c
@@ -145,7 +192,7 @@ local function compile_line(line)
   if not anchored then
     segs[#segs + 1] = "**"
   end
-  for _, raw in ipairs(vim.split(line, "/", { plain = true })) do
+  for _, raw in ipairs(split_segments(line)) do
     segs[#segs + 1] = raw == "**" and "**" or segment_to_lua(raw)
   end
   -- A trailing "**" matches everything inside, but not the directory itself
