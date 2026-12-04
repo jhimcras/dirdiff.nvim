@@ -186,8 +186,10 @@ describe("dirdiff.scan", function()
   it("runs scheduled editor callbacks while matching many ignore rules", function()
     local root = tmproot()
     local rules = {}
+    -- A leading wildcard keeps every rule a candidate for every entry, so
+    -- classification is slow enough to span several slices.
     for i = 1, 2000 do
-      rules[#rules + 1] = string.format("generated-%04d-*.txt", i)
+      rules[#rules + 1] = string.format("*generated-%04d-*.txt", i)
     end
     rules[#rules + 1] = "skip-*.txt"
     rules[#rules + 1] = "!skip-keep.txt"

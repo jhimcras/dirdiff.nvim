@@ -192,7 +192,8 @@ local function compile_line(line)
   if not anchored then
     segs[#segs + 1] = "**"
   end
-  for _, raw in ipairs(split_segments(line)) do
+  local raws = split_segments(line)
+  for _, raw in ipairs(raws) do
     segs[#segs + 1] = raw == "**" and "**" or segment_to_lua(raw)
   end
   -- A trailing "**" matches everything inside, but not the directory itself
@@ -202,7 +203,17 @@ local function compile_line(line)
     segs[#segs + 1] = segment_to_lua("*")
   end
 
-  return { negate = negate, dir_only = dir_only, segs = segs }
+  -- The last segment always matches the last path component, so a literal
+  -- first character there lets matches skip the rule for other basenames.
+  local last = raws[#raws]
+  local first = last:sub(1, 1)
+  if first == "\\" and #last > 1 then
+    first = last:sub(2, 2)
+  elseif first == "*" or first == "?" or first == "[" then
+    first = nil
+  end
+
+  return { negate = negate, dir_only = dir_only, segs = segs, first = first }
 end
 
 local function parse_gitignore(text)
@@ -256,7 +267,34 @@ function M.compile(name, text, base_rel)
   if #rules == 0 then
     return nil
   end
-  return { base = base_rel, rules = rules }
+  -- Index rules by the literal first character of their basename (rule.first);
+  -- rules without one go in `any`. Each list keeps file order.
+  local by_first, any = {}, {}
+  for idx, rule in ipairs(rules) do
+    local list = any
+    if rule.first then
+      by_first[rule.first] = by_first[rule.first] or {}
+      list = by_first[rule.first]
+    end
+    list[#list + 1] = idx
+  end
+  return { base = base_rel, rules = rules, by_first = by_first, any = any }
+end
+
+-- Highest index in `list` (ascending rule indices) above `best` whose rule
+-- matches, else `best`.
+local function last_match(rules, list, best, parts, is_dir)
+  for k = #list, 1, -1 do
+    local idx = list[k]
+    if idx <= best then
+      break
+    end
+    local rule = rules[idx]
+    if (not rule.dir_only or is_dir) and seg_match(rule.segs, 1, parts, 1) then
+      return idx
+    end
+  end
+  return best
 end
 
 -- Decide whether `rel` (path relative to the scan root) is ignored given the
@@ -268,10 +306,14 @@ function M.matches(stack, rel, is_dir)
   for _, frame in ipairs(stack) do
     local sub = frame.base == "" and rel or rel:sub(#frame.base + 2)
     local parts = vim.split(sub, "/", { plain = true })
-    for _, rule in ipairs(frame.rules) do
-      if (not rule.dir_only or is_dir) and seg_match(rule.segs, 1, parts, 1) then
-        ignored = not rule.negate
-      end
+    -- Only the last matching rule of a frame counts.
+    local best = last_match(frame.rules, frame.any, 0, parts, is_dir)
+    local bucket = frame.by_first[parts[#parts]:sub(1, 1)]
+    if bucket then
+      best = last_match(frame.rules, bucket, best, parts, is_dir)
+    end
+    if best > 0 then
+      ignored = not frame.rules[best].negate
     end
   end
   return ignored
