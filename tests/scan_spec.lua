@@ -234,6 +234,49 @@ describe("dirdiff.scan", function()
     assert.same(want, got)
   end)
 
+  -- 16,384 comment lines of 64 bytes each fill exactly 1 MiB.
+  local function big_gitignore(rule, rule_first)
+    local comment = "#" .. string.rep("c", 62) .. "\n"
+    local block = string.rep(comment, 16384)
+    if rule_first then
+      return rule .. "\n" .. block
+    end
+    return block .. rule .. "\n"
+  end
+
+  it("applies a .gitignore rule placed after the first MiB", function()
+    local root = tmproot()
+    write_file(root .. "/.gitignore", big_gitignore("scratch.txt", false))
+    write_file(root .. "/scratch.txt", "x\n")
+    write_file(root .. "/keep.txt", "x\n")
+    local snap = run_scan(root, { ignore_files = { ".gitignore" } })
+    assert.is_nil(snap["scratch.txt"])
+    assert.is_not_nil(snap["keep.txt"])
+    assert.is_not_nil(snap[".gitignore"])
+  end)
+
+  for _, rule_first in ipairs({ true, false }) do
+    local where = rule_first and "before" or "after"
+    it("lists only .gitignore as A only with the rule " .. where .. " a 1 MiB comment block", function()
+      local config = require("dirdiff.config")
+      local diff = require("dirdiff.diff")
+      local base = tmproot()
+      write_file(base .. "/a/.gitignore", big_gitignore("scratch.txt", rule_first))
+      write_file(base .. "/a/scratch.txt", "x\n")
+      vim.fn.mkdir(base .. "/b", "p")
+      local opts = vim.deepcopy(config.defaults)
+      local snap_a = run_scan(base .. "/a", opts)
+      local snap_b = run_scan(base .. "/b", opts)
+      local a_only = {}
+      for _, e in ipairs(diff.compute(snap_a, snap_b, opts.compare)) do
+        if e.status == "added" then
+          a_only[#a_only + 1] = e.rel
+        end
+      end
+      assert.same({ ".gitignore" }, a_only)
+    end)
+  end
+
   it("reports directories that cannot be listed", function()
     local root = tmproot()
     write_file(root .. "/sub/x.txt", "x")

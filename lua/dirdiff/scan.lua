@@ -29,7 +29,22 @@ local function read_file_sync(fpath)
   local stat = uv.fs_fstat(fd)
   local data
   if stat and stat.size > 0 then
-    data = uv.fs_read(fd, math.min(stat.size, 1024 * 1024), 0)
+    -- fs_read may return fewer bytes than requested, so keep reading until
+    -- the whole file (as sized by fstat) is in or EOF is hit.
+    local parts, offset = {}, 0
+    while offset < stat.size do
+      local chunk = uv.fs_read(fd, stat.size - offset, offset)
+      if not chunk then
+        parts = nil
+        break
+      end
+      if chunk == "" then
+        break
+      end
+      parts[#parts + 1] = chunk
+      offset = offset + #chunk
+    end
+    data = parts and table.concat(parts) or nil
   end
   uv.fs_close(fd)
   return data
