@@ -106,6 +106,22 @@ local function close_diff_wins(state)
   state.diff_wins = {}
 end
 
+-- A buffer in wins that closing them all would abandon with unsaved changes
+-- under 'nohidden' (what :close refuses with E37), or nil.
+local function unsaved_buf_in(wins)
+  for _, win in ipairs(wins) do
+    local buf = vim.api.nvim_win_get_buf(win)
+    if vim.bo[buf].modified and not vim.o.hidden and vim.bo[buf].bufhidden ~= "hide" then
+      local elsewhere = vim.iter(vim.fn.win_findbuf(buf)):any(function(w)
+        return not vim.tbl_contains(wins, w)
+      end)
+      if not elsewhere then
+        return buf
+      end
+    end
+  end
+end
+
 local function valid_wins(wins)
   local out = {}
   for _, win in ipairs(wins) do
@@ -434,6 +450,14 @@ local function open_entry(state, list_win, entry, layout, goto_list_lhs)
       return false
     end
   else
+    local unsaved = unsaved_buf_in(existing)
+    if unsaved then
+      vim.notify(
+        "dirdiff: save the changed file before opening another one: " .. vim.api.nvim_buf_get_name(unsaved),
+        vim.log.levels.WARN
+      )
+      return false
+    end
     close_diff_wins(state)
     local opened, err = open_pair(state, list_win, paths[1], paths[2], layout, goto_list_lhs)
     if not opened then

@@ -872,6 +872,60 @@ describe("dirdiff entries and mappings", function()
     vim.o.hidden = saved_hidden
     assert(ok, err)
   end)
+
+  for _, hidden in ipairs({ false, true }) do
+    it("a switch to a one-sided entry " .. (hidden and "with" or "without") .. " 'hidden' keeps unsaved diff panes until saved", function()
+      local root_a, root_b = make_roots({
+        { rel = "shared.txt", content_a = "left shared", content_b = "right side shared" },
+      })
+      vim.fn.writefile({ "single" }, root_a .. "/single.txt")
+      local list_win, list_buf = open_roots(root_a, root_b)
+      wait_for_line(list_buf, "+ single.txt")
+      press_enter_on_line(list_win, list_buf, "~ shared.txt")
+      local panes = panes_of(list_win)
+      assert.equals(2, #panes)
+      local paths = { win_path(panes[1]), win_path(panes[2]) }
+      local saved_hidden = vim.o.hidden
+      vim.o.hidden = hidden
+      local ok, err = pcall(function()
+        vim.api.nvim_set_current_win(panes[1])
+        press("IUNSAVED <Esc>")
+        local edited = vim.api.nvim_win_get_buf(panes[1])
+        press("gl")
+        assert.equals(list_win, vim.api.nvim_get_current_win())
+
+        vim.cmd("messages clear")
+        press_enter_on_line(list_win, list_buf, "+ single.txt")
+
+        if not hidden then
+          local messages = vim.fn.execute("messages")
+          assert.is_true(messages:find("dirdiff: save", 1, true) ~= nil)
+          assert.is_nil(messages:find("E5108", 1, true))
+          assert.same(panes, panes_of(list_win))
+          assert.same(paths, { win_path(panes[1]), win_path(panes[2]) })
+          assert.is_true(vim.wo[panes[1]].diff and vim.wo[panes[2]].diff)
+          assert.equals("UNSAVED left shared", vim.api.nvim_buf_get_lines(edited, 0, 1, false)[1])
+          assert.is_true(vim.bo[edited].modified)
+          for _, w in ipairs(panes) do
+            vim.api.nvim_set_current_win(w)
+            press("gl")
+            assert.equals(list_win, vim.api.nvim_get_current_win())
+          end
+
+          vim.api.nvim_win_call(panes[1], function()
+            vim.cmd("write")
+          end)
+          press_enter_on_line(list_win, list_buf, "+ single.txt")
+        end
+
+        local now = panes_of(list_win)
+        assert.equals(1, #now)
+        assert.equals(vim.uv.fs_realpath(root_a .. "/single.txt"), vim.uv.fs_realpath(win_path(now[1])))
+      end)
+      vim.o.hidden = saved_hidden
+      assert(ok, err)
+    end)
+  end
 end)
 
 describe("dirdiff .gitignore with a UTF-8 BOM", function()
