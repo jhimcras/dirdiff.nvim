@@ -435,13 +435,22 @@ local function open_entry(state, list_win, entry, layout, goto_list_lhs)
     end
   end
 
+  local existing = valid_wins(state.diff_wins)
   if not paths then
+    local unsaved = unsaved_buf_in(existing)
+    if unsaved then
+      vim.notify(
+        "dirdiff: file no longer exists; save the changed file to close the diff: "
+          .. vim.api.nvim_buf_get_name(unsaved),
+        vim.log.levels.WARN
+      )
+      return false
+    end
     close_diff_wins(state)
     vim.notify("dirdiff: file no longer exists", vim.log.levels.WARN)
     return false
   end
 
-  local existing = valid_wins(state.diff_wins)
   if #existing == #paths then
     state.diff_wins = existing
     local switched, err = reuse_pair(state, existing, paths, goto_list_lhs)
