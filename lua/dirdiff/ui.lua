@@ -33,8 +33,9 @@ function M.setup_highlights(highlights)
 end
 
 -- Result lines can't contain a literal newline (valid in Linux file names).
+-- Backslashes are escaped too, so a name with a literal "\n" stays distinct.
 local function display(s)
-  return (s:gsub("\n", "\\n"))
+  return (s:gsub("[\\\n]", { ["\\"] = "\\\\", ["\n"] = "\\n" }))
 end
 
 -- A path that can be shown as a file: a directory (e.g. a file replaced by a

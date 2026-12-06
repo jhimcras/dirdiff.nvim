@@ -569,6 +569,28 @@ describe("dirdiff entries and mappings", function()
     assert.equals(vim.uv.fs_realpath(base .. "/a/plain.txt"), vim.uv.fs_realpath(win_path(panes_of(list_win)[1])))
   end)
 
+  it("shows a newline name and a literal backslash-n name as different lines", function()
+    local base = vim.fn.tempname()
+    vim.fn.mkdir(base .. "/a", "p")
+    vim.fn.mkdir(base .. "/b", "p")
+    local lf_name = "report\nnext.txt"
+    local bs_name = "report\\nnext.txt"
+    vim.fn.writefile({ "newline" }, base .. "/a/" .. lf_name)
+    vim.fn.writefile({ "backslash" }, base .. "/a/" .. bs_name)
+    local list_win, list_buf = open_roots(base .. "/a", base .. "/b")
+
+    local lf_line, bs_line = "+ report\\nnext.txt", "+ report\\\\nnext.txt"
+    assert.is_true(has_line(list_buf, lf_line))
+    assert.is_true(has_line(list_buf, bs_line))
+    for _, case in ipairs({ { lf_line, lf_name, "newline" }, { bs_line, bs_name, "backslash" } }) do
+      press_enter_on_line(list_win, list_buf, case[1])
+      local panes = panes_of(list_win)
+      assert.equals(1, #panes)
+      assert.equals(vim.uv.fs_realpath(base .. "/a/" .. case[2]), vim.uv.fs_realpath(win_path(panes[1])))
+      assert.same({ case[3] }, vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(panes[1]), 0, -1, false))
+    end
+  end)
+
   it("does not list files below an unreadable directory as one-sided, and says so", function()
     local base = vim.fn.tempname()
     for _, side in ipairs({ "a", "b" }) do
