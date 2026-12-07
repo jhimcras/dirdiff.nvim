@@ -59,10 +59,52 @@ local function default_session()
   return live[#live]
 end
 
--- Renders session.entries into win (or the current window if win is nil),
--- using the current sort/keymaps config.
-local function render_session(session, win)
-  ui.render({
+-- Reuses the window currently showing the session's result buffer if it's
+-- still open (so :DirDiff again, and refresh/toggle re-renders, stay in
+-- place); otherwise opens a fresh tab for the result list.
+local function target_list_window(session)
+  if session_open(session) then
+    local win = vim.fn.win_findbuf(session.ui.buf)[1]
+    if win then
+      return win
+    end
+  end
+  vim.cmd("tabnew")
+  return vim.api.nvim_get_current_win()
+end
+
+-- Longest stretch of result processing before yielding to the event loop.
+local SLICE_NS = 10 * 1000 * 1000
+
+-- Runs fn(step) in a coroutine; step() yields to the event loop (resuming
+-- via vim.schedule) once the current slice is used up, so processing a large
+-- result keeps the editor responsive. Calls done(result) when fn returns.
+local function sliced(fn, done)
+  local deadline
+  local co = coroutine.create(fn)
+  local function step()
+    if vim.uv.hrtime() > deadline then
+      coroutine.yield()
+    end
+  end
+  local function resume()
+    deadline = vim.uv.hrtime() + SLICE_NS
+    local ok, res = coroutine.resume(co, step)
+    if not ok then
+      is_comparing = false
+      error(debug.traceback(co, res))
+    end
+    if coroutine.status(co) == "dead" then
+      done(res)
+    else
+      vim.schedule(resume)
+    end
+  end
+  resume()
+end
+
+local function render_ctx(session, win)
+  return {
     state = session.ui,
     root_a = session.root_a,
     root_b = session.root_b,
@@ -78,25 +120,46 @@ local function render_session(session, win)
     on_toggle_separation = M.toggle_separation,
     on_toggle_equal = M.toggle_equal,
     on_toggle_diff_first = M.toggle_diff_first,
-  })
+  }
+end
+
+local function mark_rendered(session)
   session.stale = false
   if not vim.tbl_contains(sessions, session) then
     sessions[#sessions + 1] = session
   end
 end
 
--- Reuses the window currently showing the session's result buffer if it's
--- still open (so :DirDiff again, and refresh/toggle re-renders, stay in
--- place); otherwise opens a fresh tab for the result list.
-local function target_list_window(session)
-  if session_open(session) then
-    local win = vim.fn.win_findbuf(session.ui.buf)[1]
-    if win then
-      return win
+-- Renders session.entries into win (or the current window if win is nil),
+-- using the current sort/keymaps config. Supersedes a pending
+-- render_session_sliced of the same session.
+local function render_session(session, win)
+  session.render_gen = (session.render_gen or 0) + 1
+  ui.render(render_ctx(session, win))
+  mark_rendered(session)
+end
+
+-- Like render_session, but builds the list over several event loop ticks and
+-- shows it in target_list_window(session) once done. The result is dropped
+-- if another render of the session happened meanwhile (it already shows the
+-- same entries) or, for a refresh, if the list was closed. done() is called
+-- either way.
+local function render_session_sliced(session, refreshing, done)
+  session.render_gen = (session.render_gen or 0) + 1
+  local gen = session.render_gen
+  local ctx = render_ctx(session)
+  sliced(function(step)
+    return ui.build(ctx, step)
+  end, function(view)
+    done()
+    if session.render_gen ~= gen or (refreshing and not session_open(session)) then
+      ui.discard(view)
+      return
     end
-  end
-  vim.cmd("tabnew")
-  return vim.api.nvim_get_current_win()
+    ctx.win = target_list_window(session)
+    ui.show(ctx, view)
+    mark_rendered(session)
+  end)
 end
 
 -- Mutates config.options.sort (so the change persists as the session
@@ -229,18 +292,24 @@ local function compare(session, root_a, root_b, refreshing)
   local function try_render()
     if snap_a and snap_b then
       -- Confirm same-size/different-mtime candidates by content before
-      -- rendering; is_comparing is released once verification completes.
-      content.resolve(diff.compute(snap_a, snap_b, config.options.compare), config.options.compare, function(entries)
-        is_comparing = false
-        -- A refresh whose list was closed meanwhile must not reopen it.
-        if refreshing and not session_open(session) then
-          return
-        end
-        session.entries, session.warnings = apply_scan_errors(entries, errs_a, errs_b, root_a, root_b)
-        if #session.warnings > 0 then
-          vim.notify("dirdiff: incomplete comparison\n" .. table.concat(session.warnings, "\n"), vim.log.levels.WARN)
-        end
-        render_session(session, target_list_window(session))
+      -- rendering; is_comparing is released once the list is rendered.
+      sliced(function(step)
+        return diff.compute(snap_a, snap_b, config.options.compare, step)
+      end, function(computed)
+        content.resolve(computed, config.options.compare, function(entries)
+          -- A refresh whose list was closed meanwhile must not reopen it.
+          if refreshing and not session_open(session) then
+            is_comparing = false
+            return
+          end
+          session.entries, session.warnings = apply_scan_errors(entries, errs_a, errs_b, root_a, root_b)
+          if #session.warnings > 0 then
+            vim.notify("dirdiff: incomplete comparison\n" .. table.concat(session.warnings, "\n"), vim.log.levels.WARN)
+          end
+          render_session_sliced(session, refreshing, function()
+            is_comparing = false
+          end)
+        end)
       end)
     end
   end

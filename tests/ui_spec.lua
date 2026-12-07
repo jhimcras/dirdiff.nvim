@@ -1050,3 +1050,146 @@ describe("dirdiff .gitignore with a UTF-8 BOM", function()
     end)
   end
 end)
+
+describe("dirdiff refresh of a large list", function()
+  local N = 20000
+  local scan = require("dirdiff.scan")
+  local orig_scan = scan.scan
+
+  after_each(function()
+    scan.scan = orig_scan
+    vim.cmd("tabfirst")
+    pcall(vim.cmd, "tabonly!")
+  end)
+
+  -- A with N one-sided files (the first named aaa-0), B empty; returns the
+  -- roots and the opened list window.
+  local function open_large()
+    local base = vim.fn.tempname()
+    vim.fn.mkdir(base .. "/a", "p")
+    vim.fn.mkdir(base .. "/b", "p")
+    assert(vim.uv.fs_close(assert(vim.uv.fs_open(base .. "/a/aaa-0", "w", 420))))
+    for i = 1, N - 1 do
+      assert(vim.uv.fs_close(assert(vim.uv.fs_open(string.format("%s/a/f%06d", base, i), "w", 420))))
+    end
+    config.setup({})
+    dirdiff.open(base .. "/a", base .. "/b")
+    vim.wait(10000, function()
+      return vim.bo.filetype == "dirdiff"
+    end, 10)
+    return base .. "/a", base .. "/b", vim.api.nvim_get_current_win()
+  end
+
+  -- Calls fn once both scans of the next comparison have reported, from a
+  -- callback scheduled after the comparison's own scan handling.
+  local function after_scans(fn)
+    local left = 2
+    scan.scan = function(root, opts, on_done)
+      return orig_scan(root, opts, function(...)
+        on_done(...)
+        left = left - 1
+        if left == 0 then
+          vim.schedule(fn)
+        end
+      end)
+    end
+  end
+
+  local function dirdiff_bufs()
+    return vim.tbl_filter(function(b)
+      return vim.api.nvim_buf_is_valid(b) and vim.bo[b].filetype == "dirdiff"
+    end, vim.api.nvim_list_bufs())
+  end
+
+  it("runs scheduled callbacks before the refreshed list is shown, then shows every entry", function()
+    local root_a, _, list_win = open_large()
+    local old_buf = vim.api.nvim_win_get_buf(list_win)
+    assert.is_true(has_line(old_buf, "+ aaa-0"))
+    vim.uv.fs_rename(root_a .. "/aaa-0", root_a .. "/aaa-1")
+
+    local ran_before_shown
+    after_scans(function()
+      ran_before_shown = vim.api.nvim_win_get_buf(list_win) == old_buf
+    end)
+    vim.api.nvim_set_current_win(list_win)
+    press("R")
+    vim.wait(10000, function()
+      return vim.api.nvim_win_get_buf(list_win) ~= old_buf
+    end, 10)
+
+    assert.is_true(ran_before_shown, "a callback scheduled after the scans ran before the list was replaced")
+    local lines = list_lines(vim.api.nvim_win_get_buf(list_win))
+    local header = assert(vim.iter(ipairs(lines)):find(function(_, l)
+      return vim.startswith(l, "A only")
+    end))
+    assert.equals("A only (" .. N .. " files) \u{25bc}", lines[header])
+    assert.equals("+ aaa-1", lines[header + 1])
+    assert.equals(N, #lines - header)
+    for i = header + 2, #lines do
+      assert(lines[i - 1] < lines[i], "entries stay sorted at line " .. i)
+    end
+    assert.equals(1, #dirdiff_bufs())
+  end)
+
+  it("closing the list while the refreshed list is being built does not reopen it", function()
+    local _, _, list_win = open_large()
+    local list_buf = vim.api.nvim_win_get_buf(list_win)
+    local ntabs = #vim.api.nvim_list_tabpages()
+
+    local closed_before_shown
+    after_scans(function()
+      closed_before_shown = vim.api.nvim_win_get_buf(list_win) == list_buf
+      vim.api.nvim_buf_delete(list_buf, { force = true })
+    end)
+    vim.api.nvim_set_current_win(list_win)
+    press("R")
+    vim.wait(10000, function()
+      return closed_before_shown ~= nil and #dirdiff_bufs() == 0
+    end, 10)
+    -- A later refresh is not locked out by the dropped one.
+    vim.wait(200)
+
+    assert.is_true(closed_before_shown)
+    assert.equals(0, #dirdiff_bufs(), "the list built for the closed refresh is dropped")
+    assert.equals(ntabs - 1, #vim.api.nvim_list_tabpages())
+    local _, _, win2 = open_large()
+    assert.equals("dirdiff", vim.bo[vim.api.nvim_win_get_buf(win2)].filetype)
+  end)
+
+  it("a sort toggle while the refreshed list is being built shows the new entries in the new sort", function()
+    local root_a, _, list_win = open_large()
+    local old_buf = vim.api.nvim_win_get_buf(list_win)
+    vim.uv.fs_rename(root_a .. "/aaa-0", root_a .. "/aaa-1")
+
+    local toggled_before_shown
+    after_scans(function()
+      toggled_before_shown = vim.api.nvim_win_get_buf(list_win) == old_buf
+      dirdiff.toggle_diff_first()
+    end)
+    vim.api.nvim_set_current_win(list_win)
+    press("R")
+    vim.wait(10000, function()
+      return toggled_before_shown ~= nil and vim.api.nvim_win_get_buf(list_win) ~= old_buf
+    end, 10)
+    -- Let a superseded build finish (it must not replace the toggled list).
+    vim.wait(2000, function()
+      return #dirdiff_bufs() == 1
+    end, 10)
+    vim.wait(200)
+
+    assert.is_true(toggled_before_shown)
+    local buf = vim.api.nvim_win_get_buf(list_win)
+    assert.equals(1, #dirdiff_bufs())
+    assert.equals("Sort: diff_only | Equal: skip | Diff-first: true", list_lines(buf)[3])
+    assert.is_true(has_line(buf, "+ aaa-1"))
+    assert.is_false(has_line(buf, "+ aaa-0"))
+
+    -- The comparison lock is released: another refresh goes through.
+    vim.uv.fs_rename(root_a .. "/aaa-1", root_a .. "/aaa-2")
+    press("R")
+    vim.wait(10000, function()
+      return has_line(vim.api.nvim_win_get_buf(list_win), "+ aaa-2")
+    end, 10)
+    assert.is_true(has_line(vim.api.nvim_win_get_buf(list_win), "+ aaa-2"))
+  end)
+end)

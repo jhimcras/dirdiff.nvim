@@ -509,10 +509,14 @@ function M.foldtext()
   return base .. " " .. FOLD_CLOSED
 end
 
--- ctx = { state (from M.new_state), root_a, root_b, entries, sort, keymaps, win, on_refresh,
---         on_toggle_separation, on_toggle_equal, on_toggle_diff_first }
-function M.render(ctx)
-  local state = ctx.state
+local function noop() end
+
+-- First half of M.render: fills a new, not yet shown result buffer. step()
+-- is called periodically so a caller running this in a coroutine can yield
+-- to the event loop while a large list is built. Returns the view for
+-- M.show (or M.discard if it is no longer wanted).
+function M.build(ctx, step)
+  step = step or noop
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].bufhidden = "wipe"
@@ -562,6 +566,7 @@ function M.render(ctx)
         lines[#lines + 1] = SYMBOLS[item.entry.status] .. display(item.entry.rel)
         line_map[#lines] = item.entry
       end
+      step()
     end
   end
 
@@ -574,6 +579,7 @@ function M.render(ctx)
       end_col = #lines[lnum],
       hl_group = GROUPS[e.status],
     })
+    step()
   end
 
   for i, item in ipairs(items) do
@@ -590,6 +596,21 @@ function M.render(ctx)
   vim.bo[buf].modifiable = false
   vim.bo[buf].modified = false
 
+  return { buf = buf, lines = lines, line_map = line_map, folds = folds, prelude = PRELUDE }
+end
+
+-- Drops a view from M.build that will not be shown.
+function M.discard(view)
+  if vim.api.nvim_buf_is_valid(view.buf) then
+    vim.api.nvim_buf_delete(view.buf, { force = true })
+  end
+end
+
+-- Second half of M.render: shows a built view in ctx.win (or the current
+-- window) and binds its keymaps.
+function M.show(ctx, view)
+  local state = ctx.state
+  local buf, lines, line_map, folds, PRELUDE = view.buf, view.lines, view.line_map, view.folds, view.prelude
   local target_win = ctx.win or 0
   -- A re-render (sort toggle, refresh) keeps the cursor on the entry it was on.
   local cursor_rel
@@ -704,6 +725,12 @@ function M.render(ctx)
   end)
 
   return buf
+end
+
+-- ctx = { state (from M.new_state), root_a, root_b, entries, sort, keymaps, win, on_refresh,
+--         on_toggle_separation, on_toggle_equal, on_toggle_diff_first }
+function M.render(ctx)
+  return M.show(ctx, M.build(ctx))
 end
 
 return M

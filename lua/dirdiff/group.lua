@@ -38,6 +38,17 @@ local function rel_lt(x, y)
   return x.rel < y.rel
 end
 
+-- Entries normally arrive already sorted by rel (diff.compute), so check in
+-- one pass before paying for a full re-sort of a large list.
+local function sort_by_rel(list)
+  for i = 2, #list do
+    if rel_lt(list[i], list[i - 1]) then
+      table.sort(list, rel_lt)
+      return
+    end
+  end
+end
+
 -- Status order: [added, deleted, modified], or [modified, added, deleted]
 -- when diff_first; "equal" appended last iff equal ~= "skip". Any entry
 -- whose status isn't in this list is implicitly excluded everywhere.
@@ -69,7 +80,7 @@ local function build_diff_only(entries, opts)
   for _, status in ipairs(order) do
     local list = by_status[status]
     if #list > 0 then
-      table.sort(list, rel_lt)
+      sort_by_rel(list)
       if not first_group then
         items[#items + 1] = { kind = "blank" }
       end
@@ -130,7 +141,7 @@ local function build_folder_diff(entries, opts)
     for _, status in ipairs(order) do
       local list = bucket[status]
       if list and #list > 0 then
-        table.sort(list, rel_lt)
+        sort_by_rel(list)
         local sub_header_idx = #items + 1
         items[sub_header_idx] = { kind = "header", text = STATUS_LABEL[status], level = 2, count = #list }
         for _, e in ipairs(list) do
@@ -193,7 +204,7 @@ local function build_diff_folder(entries, opts)
 
       for _, dir in ipairs(folder_keys) do
         local fl = folders[dir]
-        table.sort(fl, rel_lt)
+        sort_by_rel(fl)
         local sub_header_idx = #items + 1
         items[sub_header_idx] = { kind = "header", text = folder_label(dir), level = 2, count = #fl }
         for _, e in ipairs(fl) do
@@ -251,14 +262,14 @@ local function build_folder_only(entries, opts)
       { kind = "header", text = folder_label(dir), level = 1, count = #bucket.main + #bucket.equal }
 
     if #bucket.main > 0 then
-      table.sort(bucket.main, rel_lt)
+      sort_by_rel(bucket.main)
       for _, e in ipairs(bucket.main) do
         items[#items + 1] = { kind = "entry", entry = e }
       end
     end
 
     if opts.equal ~= "skip" and #bucket.equal > 0 then
-      table.sort(bucket.equal, rel_lt)
+      sort_by_rel(bucket.equal)
       local equal_header_idx = #items + 1
       items[equal_header_idx] = { kind = "header", text = STATUS_LABEL.equal, level = 2, count = #bucket.equal }
       for _, e in ipairs(bucket.equal) do
