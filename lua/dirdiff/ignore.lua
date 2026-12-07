@@ -79,12 +79,17 @@ local function parse_class(s, i)
 end
 
 -- Split a gitignore pattern on "/" outside character classes (git lets a
--- class such as `[\--/]` contain a slash).
+-- class such as `[\--/]` contain a slash). An escaped slash `\/` still only
+-- matches "/", so it separates components too.
 local function split_segments(line)
   local segs, start, i, n = {}, 1, 1, #line
   while i <= n do
     local c = line:sub(i, i)
-    if c == "\\" then
+    if c == "\\" and line:sub(i + 1, i + 1) == "/" then
+      segs[#segs + 1] = line:sub(start, i - 1)
+      start = i + 2
+      i = i + 2
+    elseif c == "\\" then
       i = i + 2
     elseif c == "[" then
       local _, nxt = parse_class(line, i)

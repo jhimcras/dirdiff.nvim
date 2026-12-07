@@ -171,6 +171,27 @@ describe("dirdiff.scan", function()
     end
   end)
 
+  it("lists only .gitignore as A only for a rule with an escaped or plain slash", function()
+    local config = require("dirdiff.config")
+    local diff = require("dirdiff.diff")
+    for _, rule in ipairs({ "nested\\/skip.txt", "nested/skip.txt" }) do
+      local base = tmproot()
+      write_file(base .. "/a/.gitignore", rule .. "\n")
+      write_file(base .. "/a/nested/skip.txt", "excluded\n")
+      vim.fn.mkdir(base .. "/b", "p")
+      local opts = vim.deepcopy(config.defaults)
+      local snap_a = run_scan(base .. "/a", opts)
+      local snap_b = run_scan(base .. "/b", opts)
+      local a_only = {}
+      for _, e in ipairs(diff.compute(snap_a, snap_b, opts.compare)) do
+        if e.status == "added" then
+          a_only[#a_only + 1] = e.rel
+        end
+      end
+      assert.same({ ".gitignore" }, a_only, rule)
+    end
+  end)
+
   it("does not block on a FIFO .gitignore", function()
     local root = tmproot()
     write_file(root .. "/x.txt", "x")
