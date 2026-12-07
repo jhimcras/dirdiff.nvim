@@ -526,8 +526,8 @@ function M.render(ctx)
     tostring(ctx.sort.diff_first)
   )
   local lines = {
-    "A: " .. ctx.root_a,
-    "B: " .. ctx.root_b,
+    "A: " .. display(ctx.root_a),
+    "B: " .. display(ctx.root_b),
     sort_line,
   }
   -- Scan failures: the comparison is incomplete for these directories.
