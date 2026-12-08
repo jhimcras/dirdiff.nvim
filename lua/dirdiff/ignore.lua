@@ -201,7 +201,8 @@ local function compile_line(line)
   end
   local raws, escaped = split_segments(line)
   for idx, raw in ipairs(raws) do
-    if raw ~= "**" then
+    -- Like git's wildmatch, a whole component of two or more stars is "**".
+    if not raw:match("^%*%*+$") then
       segs[#segs + 1] = segment_to_lua(raw)
     elseif escaped[idx] then
       -- git only lets "**" match zero components before a plain "/"; before

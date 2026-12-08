@@ -214,6 +214,32 @@ describe("dirdiff.scan", function()
     assert.same({ ".gitignore", "nested/a.txt" }, a_only)
   end)
 
+  it("excludes b.txt at every depth for a *** or ** middle component", function()
+    local config = require("dirdiff.config")
+    local diff = require("dirdiff.diff")
+    -- git check-ignore: src/***/b.txt behaves like src/**/b.txt.
+    for _, rule in ipairs({ "src/***/b.txt", "src/**/b.txt" }) do
+      local base = tmproot()
+      write_file(base .. "/a/.gitignore", rule .. "\n")
+      write_file(base .. "/a/src/b.txt", "x\n")
+      write_file(base .. "/a/src/one/b.txt", "x\n")
+      write_file(base .. "/a/src/one/two/b.txt", "x\n")
+      write_file(base .. "/a/src/keep.txt", "x\n")
+      vim.fn.mkdir(base .. "/b", "p")
+      local opts = vim.deepcopy(config.defaults)
+      local snap_a = run_scan(base .. "/a", opts)
+      local snap_b = run_scan(base .. "/b", opts)
+      local a_only = {}
+      for _, e in ipairs(diff.compute(snap_a, snap_b, opts.compare)) do
+        if e.status == "added" then
+          a_only[#a_only + 1] = e.rel
+        end
+      end
+      table.sort(a_only)
+      assert.same({ ".gitignore", "src/keep.txt" }, a_only, rule)
+    end
+  end)
+
   it("does not block on a FIFO .gitignore", function()
     local root = tmproot()
     write_file(root .. "/x.txt", "x")
