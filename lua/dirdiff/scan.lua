@@ -17,8 +17,9 @@ local SLICE_NS = 10 * 1000 * 1000
 local function read_file_sync(fpath)
   local uv = vim.uv
   -- Opening a FIFO (or device) blocks until a peer shows up, which would freeze
-  -- the editor, so only regular files are ever opened.
-  local st = uv.fs_stat(fpath)
+  -- the editor, so only regular files are ever opened. lstat also skips a
+  -- symlinked ignore file, which git does not follow in the working tree.
+  local st = uv.fs_lstat(fpath)
   if not st or st.type ~= "file" then
     return nil
   end

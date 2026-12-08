@@ -240,6 +240,34 @@ describe("dirdiff.scan", function()
     end
   end)
 
+  it("ignores rules from a symlinked .gitignore but applies a regular one", function()
+    local config = require("dirdiff.config")
+    local diff = require("dirdiff.diff")
+    for _, linked in ipairs({ true, false }) do
+      local base = tmproot()
+      write_file(base .. "/rules", "candidate.txt\n")
+      write_file(base .. "/a/candidate.txt", "x\n")
+      if linked then
+        assert.is_true(vim.uv.fs_symlink("../rules", base .. "/a/.gitignore"))
+      else
+        write_file(base .. "/a/.gitignore", "candidate.txt\n")
+      end
+      vim.fn.mkdir(base .. "/b", "p")
+      local opts = vim.deepcopy(config.defaults)
+      local snap_a = run_scan(base .. "/a", opts)
+      local snap_b = run_scan(base .. "/b", opts)
+      local a_only = {}
+      for _, e in ipairs(diff.compute(snap_a, snap_b, opts.compare)) do
+        if e.status == "added" then
+          a_only[#a_only + 1] = e.rel
+        end
+      end
+      table.sort(a_only)
+      local expected = linked and { ".gitignore", "candidate.txt" } or { ".gitignore" }
+      assert.same(expected, a_only, linked and "symlink" or "regular")
+    end
+  end)
+
   it("does not block on a FIFO .gitignore", function()
     local root = tmproot()
     write_file(root .. "/x.txt", "x")
