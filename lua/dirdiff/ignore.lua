@@ -80,13 +80,15 @@ end
 
 -- Split a gitignore pattern on "/" outside character classes (git lets a
 -- class such as `[\--/]` contain a slash). An escaped slash `\/` still only
--- matches "/", so it separates components too.
+-- matches "/", so it separates components too. The second result marks the
+-- indices of segments that an escaped slash ends.
 local function split_segments(line)
-  local segs, start, i, n = {}, 1, 1, #line
+  local segs, escaped, start, i, n = {}, {}, 1, 1, #line
   while i <= n do
     local c = line:sub(i, i)
     if c == "\\" and line:sub(i + 1, i + 1) == "/" then
       segs[#segs + 1] = line:sub(start, i - 1)
+      escaped[#segs] = true
       start = i + 2
       i = i + 2
     elseif c == "\\" then
@@ -103,7 +105,7 @@ local function split_segments(line)
     end
   end
   segs[#segs + 1] = line:sub(start)
-  return segs
+  return segs, escaped
 end
 
 -- Translate a single gitignore path segment (no "/" outside classes) into an
@@ -197,9 +199,18 @@ local function compile_line(line)
   if not anchored then
     segs[#segs + 1] = "**"
   end
-  local raws = split_segments(line)
-  for _, raw in ipairs(raws) do
-    segs[#segs + 1] = raw == "**" and "**" or segment_to_lua(raw)
+  local raws, escaped = split_segments(line)
+  for idx, raw in ipairs(raws) do
+    if raw ~= "**" then
+      segs[#segs + 1] = segment_to_lua(raw)
+    elseif escaped[idx] then
+      -- git only lets "**" match zero components before a plain "/"; before
+      -- "\/" it must consume at least one (`a/**\/b` skips `a/b`).
+      segs[#segs + 1] = segment_to_lua("*")
+      segs[#segs + 1] = "**"
+    else
+      segs[#segs + 1] = "**"
+    end
   end
   -- A trailing "**" matches everything inside, but not the directory itself
   -- (git: `cache/**` leaves `!cache/keep.txt` able to re-include), so it must
