@@ -32,10 +32,15 @@ function M.setup_highlights(highlights)
   vim.api.nvim_set_hl(0, "DirDiffCurrent", { link = "QuickFixLine", default = true })
 end
 
--- Result lines can't contain a literal newline (valid in Linux file names).
--- Backslashes are escaped too, so a name with a literal "\n" stays distinct.
+-- Result lines can't contain a literal newline (valid in Linux file names),
+-- and other control characters would be drawn as blanks (a tab) or as a
+-- "^X" that a plain name can spell too. Backslashes are escaped too, so a
+-- name with a literal "\n" stays distinct.
+local ESCAPES = { ["\\"] = "\\\\", ["\n"] = "\\n", ["\t"] = "\\t", ["\r"] = "\\r" }
 local function display(s)
-  return (s:gsub("[\\\n]", { ["\\"] = "\\\\", ["\n"] = "\\n" }))
+  return (s:gsub("[\\%c]", function(c)
+    return ESCAPES[c] or string.format("\\x%02x", c:byte())
+  end))
 end
 
 -- A path that can be shown as a file: a directory (e.g. a file replaced by a
@@ -703,6 +708,16 @@ function M.show(ctx, view)
   map(keymaps.refresh, refresh)
 
   map(keymaps.close, function()
+    -- Closing the comparison closes the diff panes too: like :close, refuse
+    -- while that would abandon unsaved changes under 'nohidden'.
+    local unsaved = unsaved_buf_in(valid_wins(state.diff_wins))
+    if unsaved then
+      vim.notify(
+        "dirdiff: save the changed file before closing the comparison: " .. vim.api.nvim_buf_get_name(unsaved),
+        vim.log.levels.WARN
+      )
+      return
+    end
     vim.api.nvim_buf_delete(buf, { force = true })
   end)
 

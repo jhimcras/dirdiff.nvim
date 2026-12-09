@@ -591,6 +591,34 @@ describe("dirdiff entries and mappings", function()
     end
   end)
 
+  it("shows a tab name and a two-space name as different lines", function()
+    local base = vim.fn.tempname()
+    vim.fn.mkdir(base .. "/a", "p")
+    vim.fn.mkdir(base .. "/b", "p")
+    local tab_name = "item\t.txt"
+    local sp_name = "item  .txt"
+    vim.fn.writefile({ "T" }, base .. "/a/" .. tab_name)
+    vim.fn.writefile({ "S" }, base .. "/a/" .. sp_name)
+    vim.fn.writefile({ "K" }, base .. "/a/keep.txt")
+    local list_win, list_buf = open_roots(base .. "/a", base .. "/b")
+
+    local tab_line, sp_line = "+ item\\t.txt", "+ item  .txt"
+    assert.is_true(has_line(list_buf, tab_line))
+    assert.is_true(has_line(list_buf, sp_line))
+    -- No control character is left to be drawn as blanks, so the screen shows
+    -- the line text as is.
+    for _, l in ipairs(list_lines(list_buf)) do
+      assert.is_nil(l:find("%c"), "control character in list line " .. l)
+    end
+    for _, case in ipairs({ { tab_line, tab_name, "T" }, { sp_line, sp_name, "S" } }) do
+      press_enter_on_line(list_win, list_buf, case[1])
+      local panes = panes_of(list_win)
+      assert.equals(1, #panes)
+      assert.equals(vim.uv.fs_realpath(base .. "/a/" .. case[2]), vim.uv.fs_realpath(win_path(panes[1])))
+      assert.same({ case[3] }, vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(panes[1]), 0, -1, false))
+    end
+  end)
+
   it("does not list files below an unreadable directory as one-sided, and says so", function()
     local base = vim.fn.tempname()
     for _, side in ipairs({ "a", "b" }) do
@@ -1005,6 +1033,58 @@ describe("dirdiff entries and mappings", function()
         end
 
         assert.equals(0, #panes_of(list_win))
+      end)
+      vim.o.hidden = saved_hidden
+      assert(ok, err)
+    end)
+  end
+
+  for _, hidden in ipairs({ false, true }) do
+    it("q " .. (hidden and "with" or "without") .. " 'hidden' keeps unsaved diff panes until saved", function()
+      local root_a, root_b = make_roots({
+        { rel = "x.txt", content_a = "left x", content_b = "right side x" },
+      })
+      local list_win, list_buf = open_roots(root_a, root_b)
+      press_enter_on_line(list_win, list_buf, "~ x.txt")
+      local tabpage = vim.api.nvim_win_get_tabpage(list_win)
+      local panes = panes_of(list_win)
+      assert.equals(2, #panes)
+      local paths = { win_path(panes[1]), win_path(panes[2]) }
+      local saved_hidden = vim.o.hidden
+      vim.o.hidden = hidden
+      local ok, err = pcall(function()
+        vim.api.nvim_set_current_win(panes[1])
+        press("IEDIT <Esc>")
+        local edited = vim.api.nvim_win_get_buf(panes[1])
+        press("gl")
+        assert.equals(list_win, vim.api.nvim_get_current_win())
+
+        vim.cmd("messages clear")
+        press_close(list_win)
+
+        if not hidden then
+          local messages = vim.fn.execute("messages")
+          assert.is_true(messages:find("dirdiff: save the changed file", 1, true) ~= nil)
+          assert.is_nil(messages:find("E5108", 1, true))
+          assert.is_true(vim.api.nvim_tabpage_is_valid(tabpage))
+          assert.equals(list_buf, vim.api.nvim_win_get_buf(list_win))
+          assert.same(panes, panes_of(list_win))
+          assert.same(paths, { win_path(panes[1]), win_path(panes[2]) })
+          assert.is_true(vim.wo[panes[1]].diff and vim.wo[panes[2]].diff)
+          assert.equals("EDIT left x", vim.api.nvim_buf_get_lines(edited, 0, 1, false)[1])
+          assert.is_true(vim.bo[edited].modified)
+
+          vim.api.nvim_win_call(panes[1], function()
+            vim.cmd("write")
+          end)
+          press_close(list_win)
+        end
+
+        assert.is_false(vim.api.nvim_tabpage_is_valid(tabpage))
+        assert.is_false(vim.api.nvim_buf_is_valid(list_buf))
+        for _, w in ipairs(panes) do
+          assert.is_false(vim.api.nvim_win_is_valid(w))
+        end
       end)
       vim.o.hidden = saved_hidden
       assert(ok, err)
