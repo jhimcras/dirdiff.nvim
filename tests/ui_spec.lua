@@ -1090,6 +1090,57 @@ describe("dirdiff entries and mappings", function()
       assert(ok, err)
     end)
   end
+
+  for _, hidden in ipairs({ false, true }) do
+    it(":bdelete of the list " .. (hidden and "with" or "without") .. " 'hidden' closes diff panes only if unsaved changes stay shown or hideable", function()
+      local root_a, root_b = make_roots({
+        { rel = "x.txt", content_a = "left x", content_b = "right side x" },
+      })
+      local list_win, list_buf = open_roots(root_a, root_b)
+      press_enter_on_line(list_win, list_buf, "~ x.txt")
+      local tabpage = vim.api.nvim_win_get_tabpage(list_win)
+      local panes = panes_of(list_win)
+      assert.equals(2, #panes)
+      local saved_hidden = vim.o.hidden
+      vim.o.hidden = hidden
+      local ok, err = pcall(function()
+        vim.api.nvim_set_current_win(panes[1])
+        press("IEDIT <Esc>")
+        local edited = vim.api.nvim_win_get_buf(panes[1])
+        vim.api.nvim_set_current_win(list_win)
+        vim.cmd("messages clear")
+        vim.cmd("bdelete")
+
+        assert.is_false(vim.api.nvim_buf_is_valid(list_buf))
+        assert.is_nil(vim.fn.execute("messages"):find("E5108", 1, true))
+        if hidden then
+          assert.is_false(vim.api.nvim_tabpage_is_valid(tabpage))
+          for _, w in ipairs(panes) do
+            assert.is_false(vim.api.nvim_win_is_valid(w))
+          end
+        else
+          assert.is_true(vim.fn.execute("messages"):find("dirdiff: kept the diff panes open", 1, true) ~= nil)
+          assert.is_true(vim.api.nvim_tabpage_is_valid(tabpage))
+          for _, w in ipairs(panes) do
+            assert.is_true(vim.api.nvim_win_is_valid(w))
+          end
+          assert.same({ panes[1] }, vim.fn.win_findbuf(edited))
+          assert.is_true(vim.bo[edited].modified)
+          vim.api.nvim_win_call(panes[1], function()
+            vim.cmd("write")
+          end)
+          -- The goto-list mapping went away with the list.
+          for _, w in ipairs(panes) do
+            vim.api.nvim_win_call(w, function()
+              assert.is_not.equals(1, vim.fn.maparg("gl", "n", false, true).buffer)
+            end)
+          end
+        end
+      end)
+      vim.o.hidden = saved_hidden
+      assert(ok, err)
+    end)
+  end
 end)
 
 describe("dirdiff .gitignore with a UTF-8 BOM", function()

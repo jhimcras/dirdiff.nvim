@@ -163,6 +163,19 @@ end
 -- them) when the result list buffer closes. Closes the whole tab too,
 -- unless some unrelated window is also open there.
 local function cleanup_on_close(state, tabpage)
+  -- The list is already gone (:bdelete, :bwipeout), so this can't refuse
+  -- like the close key: leave the diff panes open rather than hide unsaved
+  -- changes under 'nohidden'.
+  local unsaved = unsaved_buf_in(valid_wins(state.diff_wins))
+  if unsaved then
+    unbind_goto(state)
+    state.diff_wins = {}
+    vim.notify(
+      "dirdiff: kept the diff panes open, the changed file is not saved: " .. vim.api.nvim_buf_get_name(unsaved),
+      vim.log.levels.WARN
+    )
+    return
+  end
   local related = related_windows(state, tabpage)
   close_diff_wins(state)
   for _, win in ipairs(related) do
