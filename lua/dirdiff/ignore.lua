@@ -111,13 +111,17 @@ end
 -- Translate a single gitignore path segment (no "/" outside classes) into an
 -- anchored Lua pattern matching one path component. Within a segment `*`
 -- matches any run of non-separators, `?` a single non-separator, and `[...]` is
--- a character class (leading `!` negation becomes `^`).
+-- a character class (leading `!` negation becomes `^`). Returns nil when git's
+-- wildmatch would never match: an unterminated `[` or a dangling `\` at the end.
 local function segment_to_lua(seg)
   local out = { "^" }
   local i, n = 1, #seg
   while i <= n do
     local c = seg:sub(i, i)
-    if c == "\\" and i < n then -- backslash escapes the next character literally
+    if c == "\\" then -- backslash escapes the next character literally
+      if i == n then
+        return nil
+      end
       local nc = seg:sub(i + 1, i + 1)
       out[#out + 1] = MAGIC:find(nc, 1, true) and ("%" .. nc) or nc
       i = i + 2
@@ -129,13 +133,11 @@ local function segment_to_lua(seg)
       i = i + 1
     elseif c == "[" then
       local cls, nxt = parse_class(seg, i)
-      if cls then
-        out[#out + 1] = cls
-        i = nxt
-      else -- unterminated: treat '[' as literal
-        out[#out + 1] = "%["
-        i = i + 1
+      if not cls then
+        return nil
       end
+      out[#out + 1] = cls
+      i = nxt
     else
       out[#out + 1] = MAGIC:find(c, 1, true) and ("%" .. c) or c
       i = i + 1
@@ -203,7 +205,11 @@ local function compile_line(line)
   for idx, raw in ipairs(raws) do
     -- Like git's wildmatch, a whole component of two or more stars is "**".
     if not raw:match("^%*%*+$") then
-      segs[#segs + 1] = segment_to_lua(raw)
+      local pat = segment_to_lua(raw)
+      if not pat then
+        return nil -- git never matches such a pattern
+      end
+      segs[#segs + 1] = pat
     elseif escaped[idx] then
       -- git only lets "**" match zero components before a plain "/"; before
       -- "\/" it must consume at least one (`a/**\/b` skips `a/b`).

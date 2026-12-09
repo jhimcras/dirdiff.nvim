@@ -171,6 +171,30 @@ describe("dirdiff.scan", function()
     end
   end)
 
+  it("ignores a .gitignore rule with an unterminated class, but not its escaped form", function()
+    for rule, hidden in pairs({ ["build[1.txt"] = false, ["build\\[1.txt"] = true }) do
+      local root = tmproot()
+      write_file(root .. "/.gitignore", rule .. "\n")
+      write_file(root .. "/build[1.txt", "x")
+      write_file(root .. "/keep.txt", "x")
+      local snap = run_scan(root, { ignore_files = { ".gitignore" } })
+      assert.are.equal(hidden, snap["build[1.txt"] == nil, rule)
+      assert.is_not_nil(snap["keep.txt"], rule)
+    end
+  end)
+
+  it("ignores a .gitignore rule ending in a dangling backslash, but not an escaped one", function()
+    for rule, hidden in pairs({ ["report\\"] = false, ["report\\\\"] = true }) do
+      local root = tmproot()
+      write_file(root .. "/.gitignore", rule .. "\n")
+      write_file(root .. "/report\\", "x")
+      write_file(root .. "/keep.txt", "x")
+      local snap = run_scan(root, { ignore_files = { ".gitignore" } })
+      assert.are.equal(hidden, snap["report\\"] == nil, rule)
+      assert.is_not_nil(snap["keep.txt"], rule)
+    end
+  end)
+
   it("lists only .gitignore as A only for a rule with an escaped or plain slash", function()
     local config = require("dirdiff.config")
     local diff = require("dirdiff.diff")
