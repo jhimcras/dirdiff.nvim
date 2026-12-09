@@ -130,12 +130,31 @@ local function mark_rendered(session)
   end
 end
 
+-- Runs fn with Lua's garbage collector paused, so a burst of allocations
+-- (rendering a large list) does not also pay for collecting the rest of the
+-- heap while the user waits; the collector catches up gradually afterwards.
+local function without_gc(fn)
+  -- Lua 5.1 has no "isrunning"; there the collector is assumed running.
+  local known, running = pcall(collectgarbage, "isrunning")
+  running = not known or running
+  collectgarbage("stop")
+  local ok, err = pcall(fn)
+  if running then
+    collectgarbage("restart")
+  end
+  if not ok then
+    error(err, 0)
+  end
+end
+
 -- Renders session.entries into win (or the current window if win is nil),
 -- using the current sort/keymaps config. Supersedes a pending
 -- render_session_sliced of the same session.
 local function render_session(session, win)
   session.render_gen = (session.render_gen or 0) + 1
-  ui.render(render_ctx(session, win))
+  without_gc(function()
+    ui.render(render_ctx(session, win))
+  end)
   mark_rendered(session)
 end
 

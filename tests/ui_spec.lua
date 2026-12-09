@@ -1324,3 +1324,116 @@ describe("dirdiff refresh of a large list", function()
     assert.is_true(has_line(vim.api.nvim_win_get_buf(list_win), "+ aaa-2"))
   end)
 end)
+
+describe("dirdiff sort toggle with a large list in another tab", function()
+  local N = 5000
+
+  after_each(function()
+    vim.cmd("tabfirst")
+    pcall(vim.cmd, "tabonly!")
+  end)
+
+  -- N folders d00000.. with a.txt only in A and b.txt only in B.
+  local function make_large()
+    local base = vim.fn.tempname()
+    for _, side in ipairs({ "a", "b" }) do
+      for i = 0, N - 1 do
+        local dir = string.format("%s/%s/d%05d", base, side, i)
+        assert(vim.uv.fs_mkdir(dir, 493) or vim.fn.mkdir(dir, "p") == 1)
+        assert(vim.uv.fs_close(assert(vim.uv.fs_open(dir .. "/" .. side .. ".txt", "w", 420))))
+      end
+    end
+    return base .. "/a", base .. "/b"
+  end
+
+  it("entering the large list's tab shows the new grouping and then handles the next input", function()
+    local root_a, root_b = make_large()
+    config.setup({})
+    dirdiff.open(root_a, root_b)
+    vim.wait(20000, function()
+      return vim.bo.filetype == "dirdiff"
+    end, 10)
+    local big_win, big_buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+    assert.equals("A only (" .. N .. " files) \u{25bc}", list_lines(big_buf)[5])
+    vim.cmd("tabfirst")
+    local small_a, small_b = make_roots({ { rel = "x.txt", content_a = "left", content_b = "right side" } })
+    local small_win = open_roots(small_a, small_b)
+    local big_tab = vim.api.nvim_win_get_tabpage(big_win)
+    assert.are_not.equal(big_tab, vim.api.nvim_win_get_tabpage(small_win))
+
+    vim.api.nvim_set_current_win(small_win)
+    press("gs")
+    assert.equals("folder_only", config.options.sort.separation)
+
+    vim.g.dirdiff_probe = nil
+    press(vim.api.nvim_tabpage_get_number(big_tab) .. "gt:let g:dirdiff_probe = 1<CR>")
+
+    assert.equals(1, vim.g.dirdiff_probe, "the input after the tab switch ran")
+    assert.equals(big_tab, vim.api.nvim_get_current_tabpage())
+    local buf = vim.api.nvim_win_get_buf(big_win)
+    local lines = list_lines(buf)
+    assert.equals("Sort: folder_only | Equal: skip | Diff-first: false", lines[3])
+    assert.equals("d00000/ (2 files) \u{25bc}", lines[5])
+    assert.equals("+ d00000/a.txt", lines[6])
+    assert.equals("- d00000/b.txt", lines[7])
+    local last = string.format("d%05d", N - 1)
+    assert.same({ last .. "/ (2 files) \u{25bc}", "+ " .. last .. "/a.txt", "- " .. last .. "/b.txt" }, {
+      lines[#lines - 2],
+      lines[#lines - 1],
+      lines[#lines],
+    })
+    assert.equals(4 + 4 * N - 1, #lines)
+    -- Every folder group is its own fold, open.
+    vim.api.nvim_win_call(big_win, function()
+      assert.equals(1, vim.fn.foldlevel(#lines - 2))
+      assert.equals(-1, vim.fn.foldclosed(#lines - 2))
+      vim.cmd(tostring(#lines - 2) .. "foldclose")
+      assert.equals(#lines - 2, vim.fn.foldclosed(#lines))
+      assert.equals(-1, vim.fn.foldclosed(#lines - 3))
+    end)
+  end)
+end)
+
+describe("dirdiff list drawing", function()
+  after_each(function()
+    vim.cmd("tabfirst")
+    pcall(vim.cmd, "tabonly!")
+  end)
+
+  local function lnum_of(buf, text)
+    for i, l in ipairs(list_lines(buf)) do
+      if l == text then
+        return i
+      end
+    end
+    error("no list line " .. text)
+  end
+
+  it("highlights entry and header lines and shows a closed group with its header text and a right arrow", function()
+    local root_a, root_b = make_roots({ { rel = "x.txt", content_a = "left", content_b = "right side" } })
+    vim.fn.writefile({ "same" }, root_a .. "/same.txt")
+    vim.fn.writefile({ "same" }, root_b .. "/same.txt")
+    vim.uv.fs_utime(root_b .. "/same.txt", 1000, 1000)
+    vim.uv.fs_utime(root_a .. "/same.txt", 1000, 1000)
+    local list_win, list_buf = open_roots(root_a, root_b, { sort = { equal = "hidden" } })
+
+    local header = lnum_of(list_buf, "Equal (1 file) \u{25bc}")
+    vim.api.nvim_win_call(list_win, function()
+      assert.equals(header, vim.fn.foldclosed(header))
+      assert.equals("Equal (1 file) \u{25b6}", vim.fn.foldtextresult(header))
+    end)
+
+    vim.cmd("redraw!")
+    local function attr(lnum)
+      local pos = vim.fn.screenpos(list_win, lnum, 1)
+      assert.is_true(pos.row > 0, "line " .. lnum .. " is on screen")
+      return vim.fn.screenattr(pos.row, pos.col)
+    end
+    local plain = attr(1)
+    local entry = attr(lnum_of(list_buf, "~ x.txt"))
+    local diff_header = attr(lnum_of(list_buf, "Diff (1 file) \u{25bc}"))
+    assert.are_not.equal(plain, entry)
+    assert.are_not.equal(plain, diff_header)
+    assert.are_not.equal(entry, diff_header)
+  end)
+end)

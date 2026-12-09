@@ -4,6 +4,31 @@ local group = require("dirdiff.group")
 local M = {}
 
 local ns = vim.api.nvim_create_namespace("dirdiff")
+local hl_ns = vim.api.nvim_create_namespace("dirdiff_lines")
+
+-- Per result buffer: the highlight group of each entry/header line. Dropped
+-- when the buffer is wiped out.
+local views = {}
+
+-- Entry and header lines are highlighted as they are drawn rather than with
+-- an extmark per line, so a large list is not slowed down by marking every
+-- line each time it is rebuilt.
+vim.api.nvim_set_decoration_provider(hl_ns, {
+  on_win = function(_, _, buf)
+    return views[buf] ~= nil
+  end,
+  on_line = function(_, _, buf, row)
+    local hl_group = views[buf].hl[row + 1]
+    if hl_group then
+      vim.api.nvim_buf_set_extmark(buf, hl_ns, row, 0, {
+        end_row = row,
+        end_col = #vim.api.nvim_buf_get_lines(buf, row, row + 1, true)[1],
+        hl_group = hl_group,
+        ephemeral = true,
+      })
+    end
+  end,
+})
 
 local SYMBOLS = { added = "+ ", deleted = "- ", modified = "~ ", equal = "= " }
 local GROUPS = {
@@ -12,6 +37,8 @@ local GROUPS = {
   modified = "DirDiffModified",
   equal = "DirDiffEqual",
 }
+
+local HEADER_GROUPS = { DirDiffGroupHeader = true, DirDiffSubHeader = true }
 
 local FOLD_OPEN = "\u{25bc}" -- ▼
 local FOLD_CLOSED = "\u{25b6}" -- ▶
@@ -37,10 +64,13 @@ end
 -- "^X" that a plain name can spell too. Backslashes are escaped too, so a
 -- name with a literal "\n" stays distinct.
 local ESCAPES = { ["\\"] = "\\\\", ["\n"] = "\\n", ["\t"] = "\\t", ["\r"] = "\\r" }
+-- A named function rather than a new closure per call: LuaJIT cannot
+-- compile a loop that creates closures.
+local function escape(c)
+  return ESCAPES[c] or string.format("\\x%02x", c:byte())
+end
 local function display(s)
-  return (s:gsub("[\\%c]", function(c)
-    return ESCAPES[c] or string.format("\\x%02x", c:byte())
-  end))
+  return (s:gsub("[\\%c]", escape))
 end
 
 -- A path that can be shown as a file: a directory (e.g. a file replaced by a
@@ -519,15 +549,53 @@ function M.owns_win(state, win)
 end
 
 -- foldtext for closed dirdiff group folds: swap the trailing "▼" baked into
--- the (open-state) header line for "▶", using the buffer-local text saved by
--- M.render (avoids re-deriving label/count from the folded line itself).
+-- the (open-state) header line for "▶".
 function M.foldtext()
-  local display = vim.b.dirdiff_fold_display or {}
-  local base = display[vim.v.foldstart] or vim.fn.getline(vim.v.foldstart)
-  return base .. " " .. FOLD_CLOSED
+  local line = vim.fn.getline(vim.v.foldstart)
+  local view = views[vim.api.nvim_get_current_buf()]
+  if view and HEADER_GROUPS[view.hl[vim.v.foldstart]] then
+    line = line:sub(1, -#FOLD_OPEN - 2)
+  end
+  return line .. " " .. FOLD_CLOSED
 end
 
 local function noop() end
+
+-- new_table(narr, nhash): a table with room for narr array items (LuaJIT's
+-- table.new; a plain table elsewhere).
+local ok_new_table, new_table = pcall(require, "table.new")
+if not ok_new_table then
+  new_table = function()
+    return {}
+  end
+end
+
+-- Per entries list, the escaped text of each entry line (by entry) and of
+-- each header label (by label): neither depends on the grouping, so they are
+-- made once, in the first (sliced) build, and re-rendering the same entries
+-- after a toggle does not escape every name again.
+local text_cache = setmetatable({}, { __mode = "k" })
+local function texts_of(entries, step)
+  local texts = text_cache[entries]
+  if texts then
+    return texts
+  end
+  texts = { entries = {}, headers = {} }
+  for i, e in ipairs(entries) do
+    texts.entries[e] = SYMBOLS[e.status] .. display(e.rel)
+    if i % 1024 == 0 then
+      step()
+    end
+  end
+  for i, text in ipairs(group.header_texts(entries, step)) do
+    texts.headers[text] = display(text)
+    if i % 1024 == 0 then
+      step()
+    end
+  end
+  text_cache[entries] = texts
+  return texts
+end
 
 -- First half of M.render: fills a new, not yet shown result buffer. step()
 -- is called periodically so a caller running this in a coroutine can yield
@@ -563,53 +631,52 @@ function M.build(ctx, step)
   lines[#lines + 1] = ""
   -- Lines before the first grouped item.
   local PRELUDE = #lines
-  local line_map = {} -- 1-indexed buffer line -> entry
-  local fold_display = {} -- 1-indexed buffer line -> header text (sans arrow)
-
-  local items, folds = group.build(ctx.entries, ctx.sort)
+  local items, folds = group.build(ctx.entries, ctx.sort, step)
+  -- By line; sized up front, since filling large sparse tables is slow.
+  local line_map = new_table(PRELUDE + #items, 0) -- 1-indexed buffer line -> entry
+  local hl = new_table(PRELUDE + #items, 0) -- 1-indexed buffer line -> highlight group
 
   if #items == 0 then
     lines[#lines + 1] = "No differences."
   else
+    local texts = texts_of(ctx.entries, step)
+    local entry_texts, header_texts = texts.entries, texts.headers
+    local n = #lines
     for _, item in ipairs(items) do
-      if item.kind == "header" then
+      n = n + 1
+      local kind = item.kind
+      if kind == "entry" then
+        local e = item.entry
+        lines[n] = entry_texts[e]
+        line_map[n] = e
+        hl[n] = GROUPS[e.status]
+      elseif kind == "header" then
+        local text = header_texts[item.text]
         local indent = item.level == 2 and "  " or ""
         local unit = item.count == 1 and "file" or "files"
-        local label = indent .. display(item.text) .. " (" .. item.count .. " " .. unit .. ")"
-        lines[#lines + 1] = label .. " " .. FOLD_OPEN
-        fold_display[#lines] = label
-      elseif item.kind == "blank" then
-        lines[#lines + 1] = ""
+        lines[n] = indent .. text .. " (" .. item.count .. " " .. unit .. ") " .. FOLD_OPEN
+        hl[n] = item.level == 2 and "DirDiffSubHeader" or "DirDiffGroupHeader"
       else
-        lines[#lines + 1] = SYMBOLS[item.entry.status] .. display(item.entry.rel)
-        line_map[#lines] = item.entry
+        lines[n] = ""
       end
-      step()
+      -- Not on every item: LuaJIT cannot compile a yield from step(), and
+      -- hitting one too often leaves the loop interpreted for good, slowing
+      -- every later synchronous rebuild too.
+      if n % 1024 == 0 then
+        step()
+      end
     end
   end
 
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-  vim.b[buf].dirdiff_fold_display = fold_display
-
-  for lnum, e in pairs(line_map) do
-    vim.api.nvim_buf_set_extmark(buf, ns, lnum - 1, 0, {
-      end_row = lnum - 1,
-      end_col = #lines[lnum],
-      hl_group = GROUPS[e.status],
-    })
-    step()
-  end
-
-  for i, item in ipairs(items) do
-    if item.kind == "header" then
-      local lnum = PRELUDE + i
-      vim.api.nvim_buf_set_extmark(buf, ns, lnum - 1, 0, {
-        end_row = lnum - 1,
-        end_col = #lines[lnum],
-        hl_group = item.level == 2 and "DirDiffSubHeader" or "DirDiffGroupHeader",
-      })
-    end
-  end
+  views[buf] = { hl = hl }
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    buffer = buf,
+    once = true,
+    callback = function()
+      views[buf] = nil
+    end,
+  })
 
   vim.bo[buf].modifiable = false
   vim.bo[buf].modified = false
@@ -671,16 +738,23 @@ function M.show(ctx, view)
     win = target_win,
   })
   if #folds > 0 then
+    -- One batch: a command call per fold is slow on a large list.
+    local parts, n = {}, 0
+    local function add(r, cmd)
+      parts[n + 1], parts[n + 2], parts[n + 3], parts[n + 4] = PRELUDE + r.first, ",", PRELUDE + r.last, cmd
+      n = n + 4
+    end
+    for _, r in ipairs(folds) do
+      add(r, "fold\n")
+    end
+    parts[n + 1], n = "normal! zR\n", n + 1
+    for _, r in ipairs(folds) do
+      if r.closed then
+        add(r, "foldclose\n")
+      end
+    end
     vim.api.nvim_win_call(target_win, function()
-      for _, r in ipairs(folds) do
-        vim.cmd(string.format("%d,%dfold", PRELUDE + r.first, PRELUDE + r.last))
-      end
-      vim.cmd("normal! zR")
-      for _, r in ipairs(folds) do
-        if r.closed then
-          vim.cmd(string.format("%d,%dfoldclose", PRELUDE + r.first, PRELUDE + r.last))
-        end
-      end
+      vim.api.nvim_exec2(table.concat(parts), {})
     end)
   end
 

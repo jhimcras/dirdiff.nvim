@@ -3,11 +3,13 @@
 -- toggling any option is an instant re-render over already-known entries,
 -- never a re-scan.
 --
--- M.build(entries, opts) -> items, folds
+-- M.build(entries, opts[, step]) -> items, folds
 --   items: ordered list of
 --     { kind = "header", text = <string>, level = 1|2, count = <int> }
 --     { kind = "entry", entry = <diff entry> }
 --     { kind = "blank" }
+--   Entry and blank items are shared by every build of the same entries:
+--   read them, don't change them.
 --   folds: list of { first, last, closed } -- 1-based indices into `items`
 --     (not buffer line numbers), one per header (both levels), spanning the
 --     header line itself through its last descendant. `closed` is true only
@@ -38,15 +40,58 @@ local function rel_lt(x, y)
   return x.rel < y.rel
 end
 
--- Entries normally arrive already sorted by rel (diff.compute), so check in
--- one pass before paying for a full re-sort of a large list.
-local function sort_by_rel(list)
-  for i = 2, #list do
-    if rel_lt(list[i], list[i - 1]) then
-      table.sort(list, rel_lt)
-      return
+local BLANK = { kind = "blank" }
+
+-- What every grouping needs regardless of the options: the entries in rel
+-- order, an entry item for each, and each entry's parent folder as a rank
+-- in ascending folder order (dirs lists the folders by rank, labels their
+-- header texts). Computed once per entries list, so re-grouping a large
+-- list after a toggle skips the sort, the per-entry dirname match and most
+-- allocations. The entries list must not change after it was first
+-- grouped. step() is called as it goes (see M.build).
+local layouts = setmetatable({}, { __mode = "k" })
+local function layout(entries, step)
+  local l = layouts[entries]
+  if l then
+    return l
+  end
+  -- Entries normally arrive already sorted by rel (diff.compute), so check
+  -- in one pass before paying for a full sort of a large list.
+  local order = entries
+  for i = 2, #entries do
+    if rel_lt(entries[i], entries[i - 1]) then
+      order = {}
+      for j, e in ipairs(entries) do
+        order[j] = e
+      end
+      table.sort(order, rel_lt)
+      break
     end
   end
+  local items, dir_of, dirs, seen = {}, {}, {}, {}
+  for i, e in ipairs(order) do
+    items[i] = { kind = "entry", entry = e }
+    local dir = dirname(e.rel)
+    dir_of[i] = dir
+    if not seen[dir] then
+      seen[dir] = true
+      dirs[#dirs + 1] = dir
+    end
+    step()
+  end
+  table.sort(dirs)
+  local rank, labels = {}, {}
+  for r, dir in ipairs(dirs) do
+    rank[dir] = r
+    labels[r] = folder_label(dir)
+  end
+  local rank_of = dir_of -- reused in place
+  for i, dir in ipairs(dir_of) do
+    rank_of[i] = rank[dir]
+  end
+  l = { order = order, items = items, rank_of = rank_of, dirs = dirs, labels = labels }
+  layouts[entries] = l
+  return l
 end
 
 -- Status order: [added, deleted, modified], or [modified, added, deleted]
@@ -61,35 +106,77 @@ local function status_order(opts)
   return order
 end
 
--- separation = "diff_only": status groups only, entries listed flat by rel.
-local function build_diff_only(entries, opts)
-  local order = status_order(opts)
-  local by_status = {}
+-- Positions (into l.order) of the entries of each status in order, each
+-- list ascending by rel.
+local function by_status(l, order)
+  local lists = {}
   for _, s in ipairs(order) do
-    by_status[s] = {}
+    lists[s] = {}
   end
-  for _, e in ipairs(entries) do
-    local bucket = by_status[e.status]
-    if bucket then
-      bucket[#bucket + 1] = e
+  for i, e in ipairs(l.order) do
+    local list = lists[e.status]
+    if list then
+      list[#list + 1] = i
     end
   end
+  return lists
+end
+
+-- Groups positions (ascending by rel) by folder rank without a table per
+-- folder: folder r's positions are flat[first[r] .. first[r] + count[r] - 1],
+-- still ascending by rel; count[r] is nil for a folder with none.
+local function by_folder(l, positions)
+  local rank_of, count = l.rank_of, {}
+  for _, i in ipairs(positions) do
+    local r = rank_of[i]
+    count[r] = (count[r] or 0) + 1
+  end
+  local first, next_free, n = {}, {}, 1
+  for r = 1, #l.dirs do
+    local c = count[r]
+    if c then
+      first[r], next_free[r] = n, n
+      n = n + c
+    end
+  end
+  local flat = {}
+  for _, i in ipairs(positions) do
+    local r = rank_of[i]
+    flat[next_free[r]] = i
+    next_free[r] = next_free[r] + 1
+  end
+  return { flat = flat, first = first, count = count }
+end
+
+-- Appends the entry items of positions[from .. to] (default: all of them).
+local function add_entries(items, l, positions, from, to)
+  local n, entry_items = #items - (from or 1) + 1, l.items
+  for k = from or 1, to or #positions do
+    items[n + k] = entry_items[positions[k]]
+  end
+end
+
+-- Appends the entry items of folder r in a by_folder grouping.
+local function add_folder(items, l, grouped, r)
+  local first = grouped.first[r]
+  add_entries(items, l, grouped.flat, first, first + grouped.count[r] - 1)
+end
+
+-- separation = "diff_only": status groups only, entries listed flat by rel.
+local function build_diff_only(l, opts)
+  local order = status_order(opts)
+  local lists = by_status(l, order)
 
   local items, folds = {}, {}
-  local first_group = true
   for _, status in ipairs(order) do
-    local list = by_status[status]
+    local list = lists[status]
     if #list > 0 then
-      sort_by_rel(list)
-      if not first_group then
-        items[#items + 1] = { kind = "blank" }
+      if #items > 0 then
+        items[#items + 1] = BLANK
       end
-      first_group = false
       local header_idx = #items + 1
       items[header_idx] = { kind = "header", text = STATUS_LABEL[status], level = 1, count = #list }
-      for _, e in ipairs(list) do
-        items[#items + 1] = { kind = "entry", entry = e }
-      end
+      add_entries(items, l, list)
       folds[#folds + 1] =
         { first = header_idx, last = #items, closed = status == "equal" and opts.equal == "hidden" }
     end
@@ -99,122 +186,76 @@ end
 
 -- separation = "folder_diff": folder groups first (ascending), then status
 -- sub-groups within each folder (only non-empty ones get a header).
-local function build_folder_diff(entries, opts)
+local function build_folder_diff(l, opts)
   local order = status_order(opts)
-  local allowed = {}
-  for _, s in ipairs(order) do
-    allowed[s] = true
+  local lists = by_status(l, order)
+  local per_status = {}
+  for _, status in ipairs(order) do
+    per_status[status] = by_folder(l, lists[status])
   end
-
-  local folders, folder_keys = {}, {}
-  for _, e in ipairs(entries) do
-    if allowed[e.status] then
-      local dir = dirname(e.rel)
-      local bucket = folders[dir]
-      if not bucket then
-        bucket = {}
-        folders[dir] = bucket
-        folder_keys[#folder_keys + 1] = dir
-      end
-      local list = bucket[e.status]
-      if not list then
-        list = {}
-        bucket[e.status] = list
-      end
-      list[#list + 1] = e
-    end
-  end
-  table.sort(folder_keys)
 
   local items, folds = {}, {}
-  local first_group = true
-  for _, dir in ipairs(folder_keys) do
-    if not first_group then
-      items[#items + 1] = { kind = "blank" }
-    end
-    first_group = false
-
-    local folder_header_idx = #items + 1
-    items[folder_header_idx] = { kind = "header", text = folder_label(dir), level = 1, count = 0 }
-    local bucket = folders[dir]
-    local folder_count = 0
+  for r = 1, #l.dirs do
+    local folder_header_idx
     for _, status in ipairs(order) do
-      local list = bucket[status]
-      if list and #list > 0 then
-        sort_by_rel(list)
-        local sub_header_idx = #items + 1
-        items[sub_header_idx] = { kind = "header", text = STATUS_LABEL[status], level = 2, count = #list }
-        for _, e in ipairs(list) do
-          items[#items + 1] = { kind = "entry", entry = e }
+      local grouped = per_status[status]
+      local count = grouped.count[r]
+      if count then
+        if not folder_header_idx then
+          if #items > 0 then
+            items[#items + 1] = BLANK
+          end
+          folder_header_idx = #items + 1
+          items[folder_header_idx] = { kind = "header", text = l.labels[r], level = 1, count = 0 }
         end
+        local sub_header_idx = #items + 1
+        items[sub_header_idx] = { kind = "header", text = STATUS_LABEL[status], level = 2, count = count }
+        add_folder(items, l, grouped, r)
         folds[#folds + 1] = {
           first = sub_header_idx,
           last = #items,
           closed = status == "equal" and opts.equal == "hidden",
         }
-        folder_count = folder_count + #list
+        local header = items[folder_header_idx]
+        header.count = header.count + count
       end
     end
-    items[folder_header_idx].count = folder_count
-    folds[#folds + 1] = { first = folder_header_idx, last = #items, closed = false }
+    if folder_header_idx then
+      folds[#folds + 1] = { first = folder_header_idx, last = #items, closed = false }
+    end
   end
   return items, folds
 end
 
 -- separation = "diff_folder": status groups first, then folder sub-groups
 -- (ascending) within each status.
-local function build_diff_folder(entries, opts)
+local function build_diff_folder(l, opts)
   local order = status_order(opts)
-  local by_status = {}
-  for _, s in ipairs(order) do
-    by_status[s] = {}
-  end
-  for _, e in ipairs(entries) do
-    local bucket = by_status[e.status]
-    if bucket then
-      bucket[#bucket + 1] = e
-    end
-  end
+  local lists = by_status(l, order)
 
   local items, folds = {}, {}
-  local first_group = true
   for _, status in ipairs(order) do
-    local list = by_status[status]
+    local list = lists[status]
     if #list > 0 then
-      if not first_group then
-        items[#items + 1] = { kind = "blank" }
+      if #items > 0 then
+        items[#items + 1] = BLANK
       end
-      first_group = false
-
       local status_header_idx = #items + 1
       items[status_header_idx] = { kind = "header", text = STATUS_LABEL[status], level = 1, count = #list }
 
-      local folders, folder_keys = {}, {}
-      for _, e in ipairs(list) do
-        local dir = dirname(e.rel)
-        local fl = folders[dir]
-        if not fl then
-          fl = {}
-          folders[dir] = fl
-          folder_keys[#folder_keys + 1] = dir
+      local folders = by_folder(l, list)
+      for r = 1, #l.dirs do
+        local count = folders.count[r]
+        if count then
+          local sub_header_idx = #items + 1
+          items[sub_header_idx] = { kind = "header", text = l.labels[r], level = 2, count = count }
+          add_folder(items, l, folders, r)
+          folds[#folds + 1] = {
+            first = sub_header_idx,
+            last = #items,
+            closed = status == "equal" and opts.equal == "hidden",
+          }
         end
-        fl[#fl + 1] = e
-      end
-      table.sort(folder_keys)
-
-      for _, dir in ipairs(folder_keys) do
-        local fl = folders[dir]
-        sort_by_rel(fl)
-        local sub_header_idx = #items + 1
-        items[sub_header_idx] = { kind = "header", text = folder_label(dir), level = 2, count = #fl }
-        for _, e in ipairs(fl) do
-          items[#items + 1] = { kind = "entry", entry = e }
-        end
-        folds[#folds + 1] = {
-          first = sub_header_idx,
-          last = #items,
-          closed = status == "equal" and opts.equal == "hidden",
-        }
       end
 
       folds[#folds + 1] = { first = status_header_idx, last = #items, closed = false }
@@ -228,57 +269,38 @@ end
 -- Equal entries always form their own trailing contiguous block per folder,
 -- so "Equal always last" and fold ranges stay consistent with the other
 -- three modes even though this mode has no other sub-headers.
-local function build_folder_only(entries, opts)
-  local folders, folder_keys = {}, {}
-  for _, e in ipairs(entries) do
-    if e.status ~= "equal" or opts.equal ~= "skip" then
-      local dir = dirname(e.rel)
-      local bucket = folders[dir]
-      if not bucket then
-        bucket = { main = {}, equal = {} }
-        folders[dir] = bucket
-        folder_keys[#folder_keys + 1] = dir
-      end
-      if e.status == "equal" then
-        bucket.equal[#bucket.equal + 1] = e
-      else
-        bucket.main[#bucket.main + 1] = e
-      end
+local function build_folder_only(l, opts)
+  local main, equal = {}, {}
+  for i, e in ipairs(l.order) do
+    if e.status ~= "equal" then
+      main[#main + 1] = i
+    elseif opts.equal ~= "skip" then
+      equal[#equal + 1] = i
     end
   end
-  table.sort(folder_keys)
+  main, equal = by_folder(l, main), by_folder(l, equal)
 
   local items, folds = {}, {}
-  local first_group = true
-  for _, dir in ipairs(folder_keys) do
-    if not first_group then
-      items[#items + 1] = { kind = "blank" }
-    end
-    first_group = false
-
-    local bucket = folders[dir]
-    local folder_header_idx = #items + 1
-    items[folder_header_idx] =
-      { kind = "header", text = folder_label(dir), level = 1, count = #bucket.main + #bucket.equal }
-
-    if #bucket.main > 0 then
-      sort_by_rel(bucket.main)
-      for _, e in ipairs(bucket.main) do
-        items[#items + 1] = { kind = "entry", entry = e }
+  for r = 1, #l.dirs do
+    local m, q = main.count[r], equal.count[r]
+    if m or q then
+      if #items > 0 then
+        items[#items + 1] = BLANK
       end
-    end
-
-    if opts.equal ~= "skip" and #bucket.equal > 0 then
-      sort_by_rel(bucket.equal)
-      local equal_header_idx = #items + 1
-      items[equal_header_idx] = { kind = "header", text = STATUS_LABEL.equal, level = 2, count = #bucket.equal }
-      for _, e in ipairs(bucket.equal) do
-        items[#items + 1] = { kind = "entry", entry = e }
+      local folder_header_idx = #items + 1
+      items[folder_header_idx] =
+        { kind = "header", text = l.labels[r], level = 1, count = (m or 0) + (q or 0) }
+      if m then
+        add_folder(items, l, main, r)
       end
-      folds[#folds + 1] = { first = equal_header_idx, last = #items, closed = opts.equal == "hidden" }
+      if q then
+        local equal_header_idx = #items + 1
+        items[equal_header_idx] = { kind = "header", text = STATUS_LABEL.equal, level = 2, count = q }
+        add_folder(items, l, equal, r)
+        folds[#folds + 1] = { first = equal_header_idx, last = #items, closed = opts.equal == "hidden" }
+      end
+      folds[#folds + 1] = { first = folder_header_idx, last = #items, closed = false }
     end
-
-    folds[#folds + 1] = { first = folder_header_idx, last = #items, closed = false }
   end
   return items, folds
 end
@@ -290,9 +312,28 @@ local BUILDERS = {
   folder_only = build_folder_only,
 }
 
-function M.build(entries, opts)
+local function noop() end
+
+-- step: optional; when given, it is called periodically while the
+-- option-independent part of a list is prepared, which happens only the
+-- first time that list is grouped, so a caller running this in a coroutine
+-- can yield then.
+function M.build(entries, opts, step)
   local builder = BUILDERS[opts.separation] or build_diff_only
-  return builder(entries, opts)
+  return builder(layout(entries, step or noop), opts)
+end
+
+-- Every header text a grouping of entries can show: the status labels and
+-- the folder labels. step: as for M.build.
+function M.header_texts(entries, step)
+  local texts = {}
+  for _, label in pairs(STATUS_LABEL) do
+    texts[#texts + 1] = label
+  end
+  for _, label in ipairs(layout(entries, step or noop).labels) do
+    texts[#texts + 1] = label
+  end
+  return texts
 end
 
 local function cycle(list, current)
