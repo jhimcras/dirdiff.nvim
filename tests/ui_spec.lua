@@ -778,6 +778,51 @@ describe("dirdiff entries and mappings", function()
     assert(ok, err)
   end)
 
+  it("rejects more than two path arguments and accepts a quoted path with a space", function()
+    local base = vim.fn.tempname()
+    for _, d in ipairs({ "left", "my", "project", "my project" }) do
+      vim.fn.mkdir(base .. "/" .. d, "p")
+    end
+    vim.fn.writefile({ "l" }, base .. "/left/left.txt")
+    vim.fn.writefile({ "w" }, base .. "/my/wrong-target.txt")
+    vim.fn.writefile({ "t" }, base .. "/project/third.txt")
+    vim.fn.writefile({ "i" }, base .. "/my project/intended-target.txt")
+    vim.cmd("runtime plugin/dirdiff.lua")
+    local old_cwd = vim.fn.getcwd()
+    assert(vim.uv.chdir(base))
+    local ok, err = pcall(function()
+      config.setup({})
+      local tabs = #vim.api.nvim_list_tabpages()
+      local notified
+      local orig_notify = vim.notify
+      vim.notify = function(msg, level)
+        notified = { msg, level }
+      end
+      local cmd_ok = pcall(vim.cmd, "DirDiff left my project")
+      vim.notify = orig_notify
+      assert.is_true(cmd_ok)
+      vim.wait(200)
+      assert.equals(tabs, #vim.api.nvim_list_tabpages())
+      assert.are_not.equal("dirdiff", vim.bo.filetype)
+      assert.is_not_nil(notified)
+      assert.is_truthy(notified[1]:find("usage", 1, true))
+      assert.equals(vim.log.levels.ERROR, notified[2])
+
+      vim.cmd('DirDiff left "my project"')
+      vim.wait(500, function()
+        return vim.bo.filetype == "dirdiff"
+      end, 10)
+      local lines = list_lines(vim.api.nvim_get_current_buf())
+      vim.cmd("tabfirst")
+      pcall(vim.cmd, "tabonly!")
+      assert.equals("B: " .. vim.uv.fs_realpath(base) .. "/my project", lines[2])
+      assert.is_true(vim.tbl_contains(lines, "- intended-target.txt"))
+      assert.is_false(vim.tbl_contains(lines, "- wrong-target.txt"))
+    end)
+    vim.uv.chdir(old_cwd)
+    assert(ok, err)
+  end)
+
   it("opens only the A file and says so when B became a directory", function()
     local root_a, root_b = make_roots({ { rel = "x.txt", content_a = "left", content_b = "right side" } })
     local list_win, list_buf = open_roots(root_a, root_b)
