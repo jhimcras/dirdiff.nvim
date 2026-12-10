@@ -742,6 +742,42 @@ describe("dirdiff entries and mappings", function()
     assert(ok, err)
   end)
 
+  it("keeps a literal `$` in the parent of a symlink followed by `..`", function()
+    if require("dirdiff.path").is_windows() then
+      return
+    end
+    local base = vim.fn.tempname()
+    for _, d in ipairs({ "$DDFB_TARGET/child", "expanded", "b" }) do
+      vim.fn.mkdir(base .. "/" .. d, "p")
+    end
+    vim.fn.writefile({ "literal" }, base .. "/$DDFB_TARGET/literal.txt")
+    vim.fn.writefile({ "expanded" }, base .. "/expanded/expanded.txt")
+    assert(vim.uv.fs_symlink("$DDFB_TARGET/child", base .. "/link"))
+    vim.cmd("runtime plugin/dirdiff.lua")
+    local old_cwd = vim.fn.getcwd()
+    local old_env = vim.env.DDFB_TARGET
+    assert(vim.uv.chdir(base))
+    local ok, err = pcall(function()
+      for _, value in ipairs({ "expanded", vim.NIL }) do
+        vim.env.DDFB_TARGET = value
+        config.setup({})
+        vim.cmd("DirDiff link/../ b")
+        vim.wait(500, function()
+          return vim.bo.filetype == "dirdiff"
+        end, 10)
+        local lines = list_lines(vim.api.nvim_get_current_buf())
+        vim.cmd("tabfirst")
+        pcall(vim.cmd, "tabonly!")
+        assert.equals("A: " .. vim.uv.fs_realpath(base) .. "/$DDFB_TARGET", lines[1])
+        assert.is_true(vim.tbl_contains(lines, "+ literal.txt"))
+        assert.is_false(vim.tbl_contains(lines, "+ expanded.txt"))
+      end
+    end)
+    vim.env.DDFB_TARGET = old_env
+    vim.uv.chdir(old_cwd)
+    assert(ok, err)
+  end)
+
   it("opens only the A file and says so when B became a directory", function()
     local root_a, root_b = make_roots({ { rel = "x.txt", content_a = "left", content_b = "right side" } })
     local list_win, list_buf = open_roots(root_a, root_b)

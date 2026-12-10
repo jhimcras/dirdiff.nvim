@@ -12,7 +12,8 @@ end
 -- Normalize separators and expand `~`. Reuses vim.fs.normalize which turns
 -- backslashes into forward slashes on Windows and collapses `.`/`..`.
 -- Outside Windows a `..` after a symlink names the link target's parent, so
--- an existing path containing `..` is resolved by the filesystem instead.
+-- an existing path containing `..` is resolved by the filesystem instead;
+-- its result is a real path, so a literal `$` in it is not expanded.
 function M.normalize(p)
   if not is_win then
     local s = ("/" .. p .. "/"):find("/%.%./")
@@ -21,7 +22,7 @@ function M.normalize(p)
       local head = p:sub(1, s - 1)
       local real = vim.uv.fs_realpath((head ~= "" and vim.fs.normalize(head) .. "/" or "") .. p:sub(s))
       if real then
-        return vim.fs.normalize(real)
+        return vim.fs.normalize(real, { expand_env = false })
       end
     end
   end
