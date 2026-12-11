@@ -345,13 +345,24 @@ end
 
 -- dir1 defaults to the current working directory when only one path is given (spec 3.3).
 function M.open(dir1, dir2)
+  local function root(p)
+    local n, unresolved = path.normalize(p)
+    if unresolved then
+      vim.notify("dirdiff: not a directory: " .. p, vim.log.levels.ERROR)
+      return nil
+    end
+    return path.absolute(n)
+  end
   local root_a, root_b
   if dir2 then
-    root_a = path.absolute(path.normalize(dir1))
-    root_b = path.absolute(path.normalize(dir2))
+    root_a = root(dir1)
+    root_b = root_a and root(dir2)
   else
     root_a = path.absolute(vim.fn.getcwd())
-    root_b = path.absolute(path.normalize(dir1))
+    root_b = root(dir1)
+  end
+  if not root_b then
+    return
   end
   compare(current_session() or { ui = ui.new_state() }, root_a, root_b)
 end

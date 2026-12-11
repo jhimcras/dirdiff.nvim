@@ -778,6 +778,49 @@ describe("dirdiff entries and mappings", function()
     assert(ok, err)
   end)
 
+  it("rejects `..` after a missing directory instead of comparing another path", function()
+    if require("dirdiff.path").is_windows() then
+      return
+    end
+    local base = vim.fn.tempname()
+    for _, d in ipairs({ "a", "b", "existing" }) do
+      vim.fn.mkdir(base .. "/" .. d, "p")
+    end
+    vim.fn.writefile({ "actual" }, base .. "/a/actual.txt")
+    vim.cmd("runtime plugin/dirdiff.lua")
+    local old_cwd = vim.fn.getcwd()
+    assert(vim.uv.chdir(base))
+    local ok, err = pcall(function()
+      config.setup({})
+      local tabs = #vim.api.nvim_list_tabpages()
+      local notified
+      local orig_notify = vim.notify
+      vim.notify = function(msg, level)
+        notified = { msg, level }
+      end
+      local cmd_ok = pcall(vim.cmd, "DirDiff missing/../a b")
+      vim.notify = orig_notify
+      assert.is_true(cmd_ok)
+      vim.wait(200)
+      assert.equals(tabs, #vim.api.nvim_list_tabpages())
+      assert.are_not.equal("dirdiff", vim.bo.filetype)
+      assert.is_not_nil(notified)
+      assert.is_truthy(notified[1]:find("missing/../a", 1, true))
+      assert.equals(vim.log.levels.ERROR, notified[2])
+
+      vim.cmd("DirDiff existing/../a b")
+      vim.wait(500, function()
+        return vim.bo.filetype == "dirdiff"
+      end, 10)
+      local lines = list_lines(vim.api.nvim_get_current_buf())
+      vim.cmd("tabfirst")
+      pcall(vim.cmd, "tabonly!")
+      assert.is_true(vim.tbl_contains(lines, "+ actual.txt"))
+    end)
+    vim.uv.chdir(old_cwd)
+    assert(ok, err)
+  end)
+
   it("rejects more than two path arguments and accepts a quoted path with a space", function()
     local base = vim.fn.tempname()
     for _, d in ipairs({ "left", "my", "project", "my project" }) do
