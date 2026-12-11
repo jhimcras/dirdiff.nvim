@@ -183,6 +183,18 @@ describe("dirdiff.scan", function()
     end
   end)
 
+  it("ignores a .gitignore rule with an unknown POSIX class, but not a known one", function()
+    for rule, hidden in pairs({ ["x[[:bogus:]].txt"] = false, ["x[[:alpha:]]].txt"] = true }) do
+      local root = tmproot()
+      write_file(root .. "/.gitignore", rule .. "\n")
+      write_file(root .. "/xb].txt", "x")
+      write_file(root .. "/keep.txt", "x")
+      local snap = run_scan(root, { ignore_files = { ".gitignore" } })
+      assert.are.equal(hidden, snap["xb].txt"] == nil, rule)
+      assert.is_not_nil(snap["keep.txt"], rule)
+    end
+  end)
+
   it("ignores a .gitignore rule ending in a dangling backslash, but not an escaped one", function()
     for rule, hidden in pairs({ ["report\\"] = false, ["report\\\\"] = true }) do
       local root = tmproot()

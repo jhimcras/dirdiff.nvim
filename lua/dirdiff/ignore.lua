@@ -31,7 +31,8 @@ local POSIX_CLASSES = {
 }
 
 -- Parse the `[...]` class starting at `s[i]` (the `[`). Returns the equivalent
--- Lua class and the index just past the closing `]`, or nil if unterminated.
+-- Lua class and the index just past the closing `]`, or nil if unterminated or
+-- naming an unknown POSIX class.
 local function parse_class(s, i)
   local n = #s
   local j = i + 1
@@ -43,10 +44,17 @@ local function parse_class(s, i)
   local first = j -- a ] right after [ or [! is a literal member
   while j <= n and (j == first or s:sub(j, j) ~= "]") do
     local cc = s:sub(j, j)
-    local posix = cc == "[" and s:match("^%[:(%a+):%]", j)
-    if posix and POSIX_CLASSES[posix] then
-      cls = cls .. POSIX_CLASSES[posix]
-      j = j + #posix + 4
+    -- Like git's wildmatch, `[:` up to the first `]` is a POSIX class when
+    -- that `]` follows a `:` (other than the `[:` one); an unknown name makes
+    -- the whole pattern never match.
+    local close = cc == "[" and s:sub(j + 1, j + 1) == ":" and s:find("]", j + 2, true)
+    if close and close > j + 2 and s:sub(close - 1, close - 1) == ":" then
+      local posix = POSIX_CLASSES[s:sub(j + 2, close - 2)]
+      if not posix then
+        return nil
+      end
+      cls = cls .. posix
+      j = close + 1
     else
       -- One member, optionally a range; either endpoint may be escaped.
       local lo = cc
