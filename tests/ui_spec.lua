@@ -1008,6 +1008,43 @@ describe("dirdiff entries and mappings", function()
     assert.equals(row, vim.api.nvim_win_get_cursor(list_win)[1])
   end)
 
+  it("a new comparison in the same tab doesn't mark its same-named entry as shown", function()
+    local root_a, root_b = make_roots({ { rel = "x.txt", content_a = "left", content_b = "right side" } })
+    local root_c, root_d = make_roots({ { rel = "x.txt", content_a = "other", content_b = "other right side" } })
+    local list_win, list_buf = open_roots(root_a, root_b)
+    press_enter_on_line(list_win, list_buf, "~ x.txt")
+    local panes = panes_of(list_win)
+    assert.equals(2, #panes)
+    local paths = { win_path(panes[1]), win_path(panes[2]) }
+    local ns = vim.api.nvim_create_namespace("dirdiff")
+    local function current_rows(buf)
+      local rows = {}
+      for _, m in ipairs(vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true })) do
+        if m[4].hl_group == "DirDiffCurrent" then
+          rows[#rows + 1] = m[2] + 1
+        end
+      end
+      return rows
+    end
+
+    press("gl")
+    dirdiff.open(root_c, root_d)
+    vim.wait(1000, function()
+      return vim.api.nvim_win_get_buf(list_win) ~= list_buf
+    end, 10)
+    local buf = vim.api.nvim_win_get_buf(list_win)
+    assert.are_not.equal(list_buf, buf)
+    assert.is_true(has_line(buf, "~ x.txt"))
+    assert.same(paths, { win_path(panes[1]), win_path(panes[2]) })
+    assert.same({}, current_rows(buf))
+
+    press_enter_on_line(list_win, buf, "~ x.txt")
+    panes = panes_of(list_win)
+    assert.equals(vim.uv.fs_realpath(root_c .. "/x.txt"), vim.uv.fs_realpath(win_path(panes[1])))
+    assert.equals(vim.uv.fs_realpath(root_d .. "/x.txt"), vim.uv.fs_realpath(win_path(panes[2])))
+    assert.same({ modified_lnum(buf, "x.txt") }, current_rows(buf))
+  end)
+
   it("a switch refused for unsaved changes keeps the current diff, and works after saving", function()
     local root_a, root_b = make_roots({
       { rel = "x.txt", content_a = "left x", content_b = "right side x" },

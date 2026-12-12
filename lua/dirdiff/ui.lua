@@ -88,6 +88,9 @@ end
 --            replace them instead of accumulating splits
 --   mark     { buf, id } extmark of the line currently shown in the panes
 --   current_rel  rel of the entry shown in the panes (re-marked on re-render)
+--   current_roots  root_a .. "\0" .. root_b of the comparison current_rel
+--            belongs to: another comparison in the same list has its own
+--            entry with that rel, which the panes don't show
 --   line_map  current buffer's line -> entry (to keep the cursor's entry)
 --   mapped   buf -> lhs -> previous buffer-local mapping (or false) that the
 --            goto-list binding on a diff pane buffer replaced
@@ -759,7 +762,8 @@ function M.show(ctx, view)
   end
 
   -- The entry still shown in the diff panes stays marked at its new line.
-  local shown = #valid_wins(state.diff_wins) > 0
+  local roots = ctx.root_a .. "\0" .. ctx.root_b
+  local shown = #valid_wins(state.diff_wins) > 0 and state.current_roots == roots
   for lnum, e in pairs(line_map) do
     if e.rel == cursor_rel then
       vim.api.nvim_win_set_cursor(target_win, { lnum, 0 })
@@ -783,6 +787,7 @@ function M.show(ctx, view)
       if opened then
         mark_current_line(state, buf, lnum, #lines[lnum])
         state.current_rel = entry.rel
+        state.current_roots = roots
       end
     end
   end)
