@@ -240,9 +240,41 @@ local function bind(buf, lhs, fn)
   vim.keymap.set("n", lhs, fn, { buffer = buf, nowait = true, silent = true })
 end
 
+-- Does what lhs did before the goto-list binding replaced it: runs the saved
+-- buffer-local mapping (maparg() dict), or lhs's own meaning when there was
+-- none. Used where the buffer is shown outside a diff pane.
+local function fall_through(saved, lhs)
+  local count = vim.v.count > 0 and tostring(vim.v.count) or ""
+  local keys, remap = nil, false
+  if not saved then
+    keys = vim.keycode(lhs)
+  else
+    remap = saved.noremap ~= 1
+    if saved.callback then
+      local result = saved.callback()
+      if saved.expr ~= 1 then
+        return
+      end
+      keys = result or ""
+      if saved.replace_keycodes == 1 then
+        keys = vim.keycode(keys)
+      end
+    else
+      local rhs = saved.rhs:gsub("<[Ss][Ii][Dd]>", "<SNR>" .. saved.sid .. "_")
+      if saved.expr == 1 then
+        keys = vim.api.nvim_eval(rhs)
+      else
+        keys = vim.keycode(rhs)
+      end
+    end
+  end
+  vim.api.nvim_feedkeys(count .. keys, remap and "im" or "in", false)
+end
+
 -- Binds the goto-list key on a diff pane buffer, remembering the user's own
 -- buffer-local mapping of that key so unbind_goto can restore it. The mapping
--- jumps to the list of whichever comparison owns the window it is pressed in.
+-- jumps to the list of whichever comparison owns the window it is pressed in;
+-- in any other window showing the buffer the key keeps its usual meaning.
 local function bind_goto(state, buf, lhs)
   if lhs == false or lhs == nil then
     return
@@ -264,16 +296,12 @@ local function bind_goto(state, buf, lhs)
     binds[lhs] = entry
     bind(buf, lhs, function()
       local win = vim.api.nvim_get_current_win()
-      local fallback
       for owner in pairs(entry.owners) do
         if vim.tbl_contains(owner.diff_wins, win) then
           return M.goto_list(owner)
         end
-        fallback = fallback or owner
       end
-      if fallback then
-        M.goto_list(fallback)
-      end
+      fall_through(entry.saved, lhs)
     end)
   end
   entry.owners[state] = true

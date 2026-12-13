@@ -880,6 +880,44 @@ describe("dirdiff entries and mappings", function()
     assert.is_true(vim.fn.execute("messages"):find("other side no longer exists", 1, true) ~= nil)
   end)
 
+  it("gl keeps the user's mapping in an ordinary window that shares a diff pane's file", function()
+    local root_a, root_b = make_roots({ { rel = "sample.txt", content_a = "alpha bravo charlie", content_b = "other side" } })
+    vim.cmd("tabfirst")
+    vim.cmd("edit " .. vim.fn.fnameescape(root_a .. "/sample.txt"))
+    vim.cmd("nnoremap <buffer> gl $")
+    local normal_win = vim.api.nvim_get_current_win()
+    local normal_buf = vim.api.nvim_get_current_buf()
+    local normal_tab = vim.api.nvim_get_current_tabpage()
+
+    local list_win, list_buf = open_roots(root_a, root_b)
+    press_enter_on_line(list_win, list_buf, "~ sample.txt")
+    local win_a = panes_of(list_win)[1]
+    assert.equals(normal_buf, vim.api.nvim_win_get_buf(win_a))
+
+    vim.api.nvim_set_current_win(normal_win)
+    vim.api.nvim_win_set_cursor(normal_win, { 1, 0 })
+    press("0gl")
+    assert.equals(normal_win, vim.api.nvim_get_current_win())
+    assert.equals(normal_tab, vim.api.nvim_get_current_tabpage())
+    assert.equals(18, vim.api.nvim_win_get_cursor(normal_win)[2])
+
+    -- The diff pane's gl still goes to the list, with the comparison kept open.
+    vim.api.nvim_set_current_win(win_a)
+    press("gl")
+    assert.equals(list_win, vim.api.nvim_get_current_win())
+    assert.is_true(vim.api.nvim_win_is_valid(win_a))
+    assert.is_true(vim.wo[win_a].diff)
+    vim.api.nvim_win_set_cursor(normal_win, { 1, 0 })
+    vim.api.nvim_set_current_win(normal_win)
+    press("0gl")
+    assert.equals(normal_win, vim.api.nvim_get_current_win())
+    assert.equals(18, vim.api.nvim_win_get_cursor(normal_win)[2])
+
+    press_close(list_win)
+    vim.api.nvim_set_current_win(normal_win)
+    vim.cmd("bwipeout!")
+  end)
+
   it("gl goes to its own list when two comparisons show the same file", function()
     local base = vim.fn.tempname()
     for _, side in ipairs({ "a", "b", "c" }) do
