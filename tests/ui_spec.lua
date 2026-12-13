@@ -1008,6 +1008,45 @@ describe("dirdiff entries and mappings", function()
     assert.equals(row, vim.api.nvim_win_get_cursor(list_win)[1])
   end)
 
+  it("keeps the open entry marked while a diff pane is left, and unmarks it when the last one closes", function()
+    local root_a, root_b = make_roots({ { rel = "x.txt", content_a = "left", content_b = "right side" } })
+    local list_win, list_buf = open_roots(root_a, root_b)
+    press_enter_on_line(list_win, list_buf, "~ x.txt")
+    local panes = panes_of(list_win)
+    assert.equals(2, #panes)
+    local tab = vim.api.nvim_win_get_tabpage(list_win)
+    local row = modified_lnum(list_buf, "x.txt")
+    local ns = vim.api.nvim_create_namespace("dirdiff")
+    local function current_rows()
+      local rows = {}
+      for _, m in ipairs(vim.api.nvim_buf_get_extmarks(list_buf, ns, 0, -1, { details = true })) do
+        if m[4].hl_group == "DirDiffCurrent" then
+          rows[#rows + 1] = m[2] + 1
+        end
+      end
+      return rows
+    end
+    assert.equals(3, #vim.api.nvim_tabpage_list_wins(tab))
+    assert.same({ row }, current_rows())
+
+    vim.api.nvim_set_current_win(panes[1])
+    vim.cmd("close")
+    assert.same({ list_win, panes[2] }, vim.api.nvim_tabpage_list_wins(tab))
+    assert.same({ row }, current_rows())
+
+    vim.api.nvim_set_current_win(panes[2])
+    vim.cmd("close")
+    assert.same({ list_win }, vim.api.nvim_tabpage_list_wins(tab))
+    assert.same({}, current_rows())
+
+    -- A re-render does not mark the closed entry again.
+    press("gd")
+    local buf = vim.api.nvim_win_get_buf(list_win)
+    assert.are_not.equal(list_buf, buf)
+    list_buf = buf
+    assert.same({}, current_rows())
+  end)
+
   it("a new comparison in the same tab doesn't mark its same-named entry as shown", function()
     local root_a, root_b = make_roots({ { rel = "x.txt", content_a = "left", content_b = "right side" } })
     local root_c, root_d = make_roots({ { rel = "x.txt", content_a = "other", content_b = "other right side" } })

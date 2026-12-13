@@ -299,6 +299,32 @@ local function mark_current_line(state, buf, lnum, len)
   state.mark = { buf = buf, id = vim.api.nvim_buf_set_extmark(buf, ns, lnum - 1, 0, opts) }
 end
 
+-- Once the last of state's diff panes closes (however: :close, :q, ...),
+-- nothing is shown any more, so the list stops marking an entry as shown.
+local function unmark_when_closed(state, win)
+  vim.api.nvim_create_autocmd("WinClosed", {
+    pattern = tostring(win),
+    once = true,
+    callback = function()
+      if not vim.tbl_contains(state.diff_wins, win) then
+        return
+      end
+      for _, other in ipairs(valid_wins(state.diff_wins)) do
+        if other ~= win then
+          return
+        end
+      end
+      local mark = state.mark
+      if mark and vim.api.nvim_buf_is_valid(mark.buf) then
+        vim.api.nvim_buf_del_extmark(mark.buf, ns, mark.id)
+      end
+      state.mark = nil
+      state.current_rel = nil
+      state.current_roots = nil
+    end,
+  })
+end
+
 -- Shows path in win via its buffer (not `:edit <path>`, which can't take
 -- file names containing a newline).
 local function show_file(win, path)
@@ -406,6 +432,7 @@ local function open_pair(state, list_win, abs_a, abs_b, layout, goto_list_lhs)
 
   for _, win in ipairs(state.diff_wins) do
     bind_goto(state, vim.api.nvim_win_get_buf(win), goto_list_lhs)
+    unmark_when_closed(state, win)
   end
 
   -- B is created last and would otherwise keep focus; always land in A.
