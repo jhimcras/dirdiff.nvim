@@ -260,6 +260,7 @@ local function parse_gitignore(text)
 end
 
 M.parsers = { gitignore = parse_gitignore }
+M.parse_class = parse_class
 
 -- Match path components `parts` (from index j) against compiled segments `segs`
 -- (from index i). "**" consumes zero or more components.

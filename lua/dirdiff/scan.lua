@@ -53,13 +53,26 @@ end
 
 -- Translate a shell glob into an anchored Lua pattern. Pure Lua so it can be
 -- matched inside the vim.uv callback (a fast event context), where vim.regex /
--- vim.fn are unsafe and abort Neovim under load.
+-- vim.fn are unsafe and abort Neovim under load. `[...]` is a character class
+-- as in Bash; a `[` that does not start a valid class matches literally.
 local function glob_to_pattern(glob)
-  local pat = glob
-    :gsub("[%(%)%.%%%+%-%^%$%[%]]", "%%%1")
-    :gsub("%*", ".*")
-    :gsub("%?", ".")
-  return "^" .. pat .. "$"
+  local out = { "^" }
+  local i = 1
+  while i <= #glob do
+    local c = glob:sub(i, i)
+    local cls, nxt
+    if c == "[" then
+      cls, nxt = ignore.parse_class(glob, i)
+    end
+    if cls then
+      out[#out + 1] = cls
+      i = nxt
+    else
+      out[#out + 1] = c == "*" and ".*" or c == "?" and "." or c:gsub("[%(%)%.%%%+%-%^%$%[%]]", "%%%0")
+      i = i + 1
+    end
+  end
+  return table.concat(out) .. "$"
 end
 
 -- Compile a list of shell-glob exclude patterns, matched against each entry's

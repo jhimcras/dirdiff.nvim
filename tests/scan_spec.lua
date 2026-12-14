@@ -54,6 +54,52 @@ describe("dirdiff.scan", function()
     assert.is_nil(snap["build.tmp"])
   end)
 
+  it("treats [...] in exclude globs as a character class", function()
+    local root = tmproot()
+    for _, name in ipairs({ "report1.tmp", "report2.tmp", "reportX.tmp", "report[0-9].tmp", "keep.txt" }) do
+      write_file(root .. "/" .. name, "x")
+    end
+
+    local snap = run_scan(root, { exclude = { "report[0-9].tmp" } })
+
+    assert.is_nil(snap["report1.tmp"])
+    assert.is_nil(snap["report2.tmp"])
+    assert.is_not_nil(snap["report[0-9].tmp"])
+    assert.is_not_nil(snap["reportX.tmp"])
+    assert.is_not_nil(snap["keep.txt"])
+  end)
+
+  it("supports negated classes and keeps an unclosed [ literal in exclude globs", function()
+    local root = tmproot()
+    for _, name in ipairs({ "a1", "ab", "c1", "cb", "x[y", "xy" }) do
+      write_file(root .. "/" .. name, "x")
+    end
+
+    local snap = run_scan(root, { exclude = { "a[!0-9]", "c[^a-z]", "x[y" } })
+
+    assert.is_not_nil(snap["a1"])
+    assert.is_nil(snap["ab"])
+    assert.is_nil(snap["c1"])
+    assert.is_not_nil(snap["cb"])
+    assert.is_nil(snap["x[y"])
+    assert.is_not_nil(snap["xy"])
+  end)
+
+  it("keeps ? and the default excludes working", function()
+    local root = tmproot()
+    for _, name in ipairs({ "report1.tmp", "report12.tmp", "node_modules/m.js", ".DS_Store", "a.b+c" }) do
+      write_file(root .. "/" .. name, "x")
+    end
+
+    local snap = run_scan(root, { exclude = { ".git", "node_modules", ".DS_Store", "report?.tmp", "a.b+c" } })
+
+    assert.is_nil(snap["report1.tmp"])
+    assert.is_not_nil(snap["report12.tmp"])
+    assert.is_nil(snap["node_modules/m.js"])
+    assert.is_nil(snap[".DS_Store"])
+    assert.is_nil(snap["a.b+c"])
+  end)
+
   it("applies ignore files recursively, keeping the ignore file itself", function()
     local root = tmproot()
     write_file(root .. "/.gitignore", "*.log\nbuild/\n")
