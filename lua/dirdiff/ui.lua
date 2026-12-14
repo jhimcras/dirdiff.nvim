@@ -693,6 +693,8 @@ function M.build(ctx, step)
   -- By line; sized up front, since filling large sparse tables is slow.
   local line_map = new_table(PRELUDE + #items, 0) -- 1-indexed buffer line -> entry
   local hl = new_table(PRELUDE + #items, 0) -- 1-indexed buffer line -> highlight group
+  -- Header line -> its group's key (its label under its top-level label's).
+  local fold_keys = {}
 
   if #items == 0 then
     lines[#lines + 1] = "No differences."
@@ -700,6 +702,7 @@ function M.build(ctx, step)
     local texts = texts_of(ctx.entries, step)
     local entry_texts, header_texts = texts.entries, texts.headers
     local n = #lines
+    local top
     for _, item in ipairs(items) do
       n = n + 1
       local kind = item.kind
@@ -714,6 +717,12 @@ function M.build(ctx, step)
         local unit = item.count == 1 and "file" or "files"
         lines[n] = indent .. text .. " (" .. item.count .. " " .. unit .. ") " .. FOLD_OPEN
         hl[n] = item.level == 2 and "DirDiffSubHeader" or "DirDiffGroupHeader"
+        if item.level == 1 then
+          top = item.text
+          fold_keys[n] = top
+        else
+          fold_keys[n] = top .. "\0" .. item.text
+        end
       else
         lines[n] = ""
       end
@@ -739,7 +748,7 @@ function M.build(ctx, step)
   vim.bo[buf].modifiable = false
   vim.bo[buf].modified = false
 
-  return { buf = buf, lines = lines, line_map = line_map, folds = folds, prelude = PRELUDE }
+  return { buf = buf, lines = lines, line_map = line_map, folds = folds, fold_keys = fold_keys, prelude = PRELUDE }
 end
 
 -- Drops a view from M.build that will not be shown.
@@ -761,6 +770,26 @@ function M.show(ctx, view)
     local old = state.line_map[vim.api.nvim_win_get_cursor(target_win)[1]]
     cursor_rel = old and old.rel
   end
+  -- A refresh keeps each group the user folded or unfolded as it was.
+  local was_closed
+  if ctx.refreshing and state.fold_keys and vim.api.nvim_win_get_buf(target_win) == state.buf then
+    was_closed = {}
+    local old_keys = state.fold_keys
+    local lnums = vim.tbl_keys(old_keys)
+    table.sort(lnums)
+    vim.api.nvim_win_call(target_win, function()
+      -- A top-level header comes before its sub-headers: opening its fold
+      -- (the old buffer is being replaced anyway) reveals theirs.
+      for _, lnum in ipairs(lnums) do
+        local closed = vim.fn.foldclosed(lnum) == lnum
+        was_closed[old_keys[lnum]] = closed
+        if closed then
+          vim.cmd(lnum .. "foldopen")
+        end
+      end
+    end)
+  end
+  state.fold_keys = view.fold_keys
   state.line_map = line_map
   -- Make buf the current result buffer *before* it replaces the old one in
   -- the window: the old buffer's wipeout is then recognised as a re-render
@@ -807,7 +836,12 @@ function M.show(ctx, view)
     end
     parts[n + 1], n = "normal! zR\n", n + 1
     for _, r in ipairs(folds) do
-      if r.closed then
+      local closed = r.closed
+      local kept = was_closed and was_closed[view.fold_keys[PRELUDE + r.first]]
+      if kept ~= nil then
+        closed = kept
+      end
+      if closed then
         add(r, "foldclose\n")
       end
     end
@@ -890,7 +924,7 @@ function M.show(ctx, view)
 end
 
 -- ctx = { state (from M.new_state), root_a, root_b, entries, sort, keymaps, win, on_refresh,
---         on_toggle_separation, on_toggle_equal, on_toggle_diff_first }
+--         on_toggle_separation, on_toggle_equal, on_toggle_diff_first, refreshing }
 function M.render(ctx)
   return M.show(ctx, M.build(ctx))
 end

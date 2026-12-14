@@ -436,6 +436,46 @@ describe("dirdiff refresh and multiple comparisons", function()
     assert.equals(orig_tab, vim.api.nvim_get_current_tabpage())
   end)
 
+  it("R keeps a group folded by hand folded and shows another group's new entry open", function()
+    local base = vim.fn.tempname()
+    vim.fn.mkdir(base .. "/a", "p")
+    vim.fn.mkdir(base .. "/b", "p")
+    vim.fn.writefile({ "x" }, base .. "/a/alpha.txt")
+    vim.fn.writefile({ "x" }, base .. "/b/beta.txt")
+    local list_win, list_buf = open_roots(base .. "/a", base .. "/b")
+    local function header_lnum(label)
+      for i, l in ipairs(list_lines(vim.api.nvim_win_get_buf(list_win))) do
+        if vim.startswith(l, label .. " (") then
+          return i
+        end
+      end
+      error("no header " .. label)
+    end
+    vim.api.nvim_set_current_win(list_win)
+    vim.api.nvim_win_set_cursor(list_win, { header_lnum("A only"), 0 })
+    press("zc")
+    assert.equals(header_lnum("A only"), vim.fn.foldclosed(header_lnum("A only")))
+
+    vim.fn.writefile({ "x" }, base .. "/b/gamma.txt")
+    vim.api.nvim_win_set_cursor(list_win, { header_lnum("B only"), 0 })
+    press("R")
+    wait_for_line(vim.api.nvim_win_get_buf(list_win), "- gamma.txt")
+
+    local new_buf = vim.api.nvim_win_get_buf(list_win)
+    assert.are_not.equals(list_buf, new_buf)
+    assert.is_true(has_line(new_buf, "- gamma.txt"))
+    local a_only, b_only = header_lnum("A only"), header_lnum("B only")
+    vim.api.nvim_win_call(list_win, function()
+      assert.equals(a_only, vim.fn.foldclosed(a_only))
+      assert.equals(-1, vim.fn.foldclosed(b_only))
+      for i, l in ipairs(list_lines(new_buf)) do
+        if l == "- gamma.txt" or l == "- beta.txt" then
+          assert.equals(-1, vim.fn.foldclosed(i))
+        end
+      end
+    end)
+  end)
+
   it("q on the first of two comparisons leaves the other tab's diff panes alone", function()
     local a1, b1 = make_roots({ { rel = "first.txt", content_a = "one long", content_b = "1" } })
     local a2, b2 = make_roots({ { rel = "second.txt", content_a = "left second", content_b = "right second!" } })

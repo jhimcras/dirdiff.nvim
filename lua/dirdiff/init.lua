@@ -176,6 +176,7 @@ local function render_session_sliced(session, refreshing, done)
       return
     end
     ctx.win = target_list_window(session)
+    ctx.refreshing = refreshing
     ui.show(ctx, view)
     mark_rendered(session)
   end)
