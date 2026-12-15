@@ -11,3 +11,6 @@ HANDOFF.md
 /.issues/
 # neovim log
 nvim.log
+
+# Private development notes (progress, verification, decisions)
+.devnotes/
