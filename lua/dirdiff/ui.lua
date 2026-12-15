@@ -92,6 +92,8 @@ end
 --            belongs to: another comparison in the same list has its own
 --            entry with that rel, which the panes don't show
 --   line_map  current buffer's line -> entry (to keep the cursor's entry)
+--   qf_before  set of quickfix winids open when the diff panes first opened
+--            (nil before any opened): left open when the list closes
 --   mapped   buf -> lhs -> previous buffer-local mapping (or false) that the
 --            goto-list binding on a diff pane buffer replaced
 -- Keeping this per comparison (not module-global) stops one comparison's
@@ -170,9 +172,22 @@ local function valid_wins(wins)
   return out
 end
 
+-- The quickfix windows open in tabpage (as a set of winids).
+local function quickfix_wins(tabpage)
+  local out = {}
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tabpage)) do
+    local info = vim.fn.getwininfo(win)[1]
+    if info and info.quickfix == 1 and info.loclist == 0 then
+      out[win] = true
+    end
+  end
+  return out
+end
+
 -- Windows in tabpage that "belong to" the diff panes: a loclist opened
--- from win_a/win_b, or the tab's quickfix window. Closed together with
--- the diff panes when the result list itself closes.
+-- from win_a/win_b, or a quickfix window opened while diff panes were
+-- shown (one already open before them is the user's own and stays).
+-- Closed together with the diff panes when the result list itself closes.
 local function related_windows(state, tabpage)
   local related = {}
   for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tabpage)) do
@@ -185,7 +200,7 @@ local function related_windows(state, tabpage)
           break
         end
       end
-    elseif info and info.quickfix == 1 then
+    elseif info and info.quickfix == 1 and state.qf_before and not state.qf_before[win] then
       related[#related + 1] = win
     end
   end
@@ -573,6 +588,11 @@ local function open_entry(state, list_win, entry, layout, goto_list_lhs)
       )
       return false
     end
+    -- Quickfix windows already open before the first diff pane are not
+    -- the diff panes' own (kept while the panes are only being replaced).
+    if #existing == 0 then
+      state.qf_before = quickfix_wins(vim.api.nvim_win_get_tabpage(list_win))
+    end
     close_diff_wins(state)
     local opened, err = open_pair(state, list_win, paths[1], paths[2], layout, goto_list_lhs)
     if not opened then
@@ -765,10 +785,13 @@ function M.show(ctx, view)
   local buf, lines, line_map, folds, PRELUDE = view.buf, view.lines, view.line_map, view.folds, view.prelude
   local target_win = ctx.win or 0
   -- A re-render (sort toggle, refresh) keeps the cursor on the entry it was on.
-  local cursor_rel
+  -- On a group header, it stays on that group's header.
+  local cursor_rel, cursor_key
   if state.line_map and vim.api.nvim_win_get_buf(target_win) == state.buf then
-    local old = state.line_map[vim.api.nvim_win_get_cursor(target_win)[1]]
+    local lnum = vim.api.nvim_win_get_cursor(target_win)[1]
+    local old = state.line_map[lnum]
     cursor_rel = old and old.rel
+    cursor_key = state.fold_keys and state.fold_keys[lnum]
   end
   -- A refresh keeps each group the user folded or unfolded as it was.
   local was_closed
@@ -853,6 +876,14 @@ function M.show(ctx, view)
   -- The entry still shown in the diff panes stays marked at its new line.
   local roots = ctx.root_a .. "\0" .. ctx.root_b
   local shown = #valid_wins(state.diff_wins) > 0 and state.current_roots == roots
+  if cursor_key then
+    for lnum, key in pairs(view.fold_keys) do
+      if key == cursor_key then
+        vim.api.nvim_win_set_cursor(target_win, { lnum, 0 })
+        break
+      end
+    end
+  end
   for lnum, e in pairs(line_map) do
     if e.rel == cursor_rel then
       vim.api.nvim_win_set_cursor(target_win, { lnum, 0 })

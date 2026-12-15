@@ -289,6 +289,60 @@ describe("dirdiff.ui cleanup on close", function()
     end
     assert.is_true(has_unrelated_loclist, "the unrelated window's own loclist survives")
   end)
+
+  for _, opened in ipairs({ false, true }) do
+    it("q leaves a quickfix window opened before any diff pane alone"
+      .. (opened and " (a diff was opened since)" or ""), function()
+      local list_win, list_buf = open_dirdiff({
+        { rel = "one.txt", content_a = "hello a, a longer line for a", content_b = "hello b" },
+      })
+      local tabpage = vim.api.nvim_win_get_tabpage(list_win)
+      local notes = vim.fn.tempname()
+      vim.fn.writefile({ "TODO: follow up" }, notes)
+      vim.cmd("vsplit " .. vim.fn.fnameescape(notes))
+      local notes_win = vim.api.nvim_get_current_win()
+      vim.cmd("vimgrep /TODO/ " .. vim.fn.fnameescape(notes))
+      vim.cmd("copen")
+      local qf_win = vim.api.nvim_get_current_win()
+      assert.equals(1, vim.fn.getwininfo(qf_win)[1].quickfix)
+      local diff_wins = {}
+      if opened then
+        press_enter_on(list_win, list_buf, "one.txt")
+        for _, w in ipairs(other_wins(tabpage, list_win)) do
+          if w ~= notes_win and w ~= qf_win then
+            diff_wins[#diff_wins + 1] = w
+          end
+        end
+        assert.equals(2, #diff_wins)
+      end
+
+      press_close(list_win)
+
+      assert.is_true(vim.api.nvim_tabpage_is_valid(tabpage))
+      assert.is_false(vim.api.nvim_win_is_valid(list_win))
+      assert.is_true(vim.api.nvim_win_is_valid(notes_win), "notes window survives")
+      assert.is_true(vim.api.nvim_win_is_valid(qf_win), "quickfix window survives")
+      assert.equals(1, #vim.fn.getqflist())
+      for _, w in ipairs(diff_wins) do
+        assert.is_false(vim.api.nvim_win_is_valid(w), "diff pane is closed")
+      end
+    end)
+  end
+
+  it("q closes a quickfix window opened while the diff panes are shown", function()
+    local list_win, list_buf = open_dirdiff({
+      { rel = "one.txt", content_a = "hello a, a longer line for a", content_b = "hello b" },
+    })
+    press_enter_on(list_win, list_buf, "one.txt")
+    vim.fn.setqflist({ { text = "dummy", bufnr = vim.api.nvim_get_current_buf() } })
+    vim.cmd("copen")
+    local qf_win = vim.api.nvim_get_current_win()
+    assert.equals(1, vim.fn.getwininfo(qf_win)[1].quickfix)
+
+    press_close(list_win)
+
+    assert.is_false(vim.api.nvim_win_is_valid(qf_win))
+  end)
 end)
 
 -- Helpers for the multi-comparison / refresh specs below.
@@ -474,6 +528,44 @@ describe("dirdiff refresh and multiple comparisons", function()
         end
       end
     end)
+  end)
+
+  it("R on a folded group's header keeps the cursor there, so zo opens it with the new entry", function()
+    local base = vim.fn.tempname()
+    vim.fn.mkdir(base .. "/a", "p")
+    vim.fn.mkdir(base .. "/b", "p")
+    vim.fn.writefile({ "x" }, base .. "/a/alpha.txt")
+    vim.fn.writefile({ "x" }, base .. "/b/beta.txt")
+    local list_win = open_roots(base .. "/a", base .. "/b")
+    local function header_lnum(label)
+      for i, l in ipairs(list_lines(vim.api.nvim_win_get_buf(list_win))) do
+        if vim.startswith(l, label .. " (") then
+          return i
+        end
+      end
+      error("no header " .. label)
+    end
+    vim.api.nvim_set_current_win(list_win)
+    vim.api.nvim_win_set_cursor(list_win, { header_lnum("B only"), 0 })
+    press("zc")
+    assert.equals(header_lnum("B only"), vim.fn.foldclosed(header_lnum("B only")))
+
+    vim.fn.writefile({ "x" }, base .. "/b/gamma.txt")
+    press("R")
+    wait_for_line(vim.api.nvim_win_get_buf(list_win), "- gamma.txt")
+
+    local new_buf = vim.api.nvim_win_get_buf(list_win)
+    local b_only = header_lnum("B only")
+    assert.is_true(vim.startswith(list_lines(new_buf)[b_only], "B only (2 files)"))
+    assert.equals(b_only, vim.api.nvim_win_get_cursor(list_win)[1])
+    assert.equals(b_only, vim.fn.foldclosed(b_only))
+    press("zo")
+    assert.equals(-1, vim.fn.foldclosed(b_only))
+    for i, l in ipairs(list_lines(new_buf)) do
+      if l == "- gamma.txt" then
+        assert.equals(-1, vim.fn.foldclosed(i))
+      end
+    end
   end)
 
   it("q on the first of two comparisons leaves the other tab's diff panes alone", function()
