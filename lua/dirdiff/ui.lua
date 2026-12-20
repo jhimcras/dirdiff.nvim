@@ -86,6 +86,7 @@ end
 --   diff_wins  winids of the open diff pane(s) (one for single-side entries,
 --            two when both sides exist), so the next selection can reuse or
 --            replace them instead of accumulating splits
+--   pane_bufs  winid -> buffer put in that diff pane (see pane_wins)
 --   mark     { buf, id } extmark of the line currently shown in the panes
 --   current_rel  rel of the entry shown in the panes (re-marked on re-render)
 --   current_roots  root_a .. "\0" .. root_b of the comparison current_rel
@@ -136,9 +137,25 @@ local function unbind_goto(state)
   state.mapped = {}
 end
 
+-- The open windows that are still state's diff panes. One the user took out of
+-- the comparison (diff mode off and another buffer shown) is an ordinary window
+-- of theirs: it is not closed, reused or checked for unsaved changes.
+local function pane_wins(state)
+  local out = {}
+  for _, win in ipairs(state.diff_wins) do
+    if
+      vim.api.nvim_win_is_valid(win)
+      and (vim.wo[win].diff or vim.api.nvim_win_get_buf(win) == state.pane_bufs[win])
+    then
+      out[#out + 1] = win
+    end
+  end
+  return out
+end
+
 local function close_diff_wins(state)
   unbind_goto(state)
-  for _, win in ipairs(state.diff_wins) do
+  for _, win in ipairs(pane_wins(state)) do
     if vim.api.nvim_win_is_valid(win) then
       vim.api.nvim_win_close(win, true)
     end
@@ -160,16 +177,6 @@ local function unsaved_buf_in(wins)
       end
     end
   end
-end
-
-local function valid_wins(wins)
-  local out = {}
-  for _, win in ipairs(wins) do
-    if vim.api.nvim_win_is_valid(win) then
-      out[#out + 1] = win
-    end
-  end
-  return out
 end
 
 -- The quickfix windows open in tabpage (as a set of winids).
@@ -194,7 +201,7 @@ local function related_windows(state, tabpage)
     local info = vim.fn.getwininfo(win)[1]
     if info and info.loclist == 1 then
       local owner = vim.fn.getloclist(win, { filewinid = 0 }).filewinid
-      for _, dwin in ipairs(state.diff_wins) do
+      for _, dwin in ipairs(pane_wins(state)) do
         if owner == dwin then
           related[#related + 1] = win
           break
@@ -214,7 +221,7 @@ local function cleanup_on_close(state, tabpage)
   -- The list is already gone (:bdelete, :bwipeout), so this can't refuse
   -- like the close key: leave the diff panes open rather than hide unsaved
   -- changes under 'nohidden'.
-  local unsaved = unsaved_buf_in(valid_wins(state.diff_wins))
+  local unsaved = unsaved_buf_in(pane_wins(state))
   if unsaved then
     unbind_goto(state)
     state.diff_wins = {}
@@ -352,7 +359,7 @@ local function unmark_when_closed(state, win)
       if not vim.tbl_contains(state.diff_wins, win) then
         return
       end
-      for _, other in ipairs(valid_wins(state.diff_wins)) do
+      for _, other in ipairs(pane_wins(state)) do
         if other ~= win then
           return
         end
@@ -473,7 +480,9 @@ local function open_pair(state, list_win, abs_a, abs_b, layout, goto_list_lhs)
     state.diff_wins = { win_a }
   end
 
+  state.pane_bufs = {}
   for _, win in ipairs(state.diff_wins) do
+    state.pane_bufs[win] = vim.api.nvim_win_get_buf(win)
     bind_goto(state, vim.api.nvim_win_get_buf(win), goto_list_lhs)
     unmark_when_closed(state, win)
   end
@@ -521,7 +530,9 @@ local function reuse_pair(state, wins, paths, goto_list_lhs)
     end
   end
 
+  state.pane_bufs = {}
   for _, win in ipairs(wins) do
+    state.pane_bufs[win] = vim.api.nvim_win_get_buf(win)
     bind_goto(state, vim.api.nvim_win_get_buf(win), goto_list_lhs)
   end
 
@@ -556,7 +567,7 @@ local function open_entry(state, list_win, entry, layout, goto_list_lhs)
     end
   end
 
-  local existing = valid_wins(state.diff_wins)
+  local existing = pane_wins(state)
   if not paths then
     local unsaved = unsaved_buf_in(existing)
     if unsaved then
@@ -576,7 +587,11 @@ local function open_entry(state, list_win, entry, layout, goto_list_lhs)
     state.diff_wins = existing
     local switched, err = reuse_pair(state, existing, paths, goto_list_lhs)
     if not switched then
-      vim.notify("dirdiff: save the changed file before opening another one: " .. tostring(err), vim.log.levels.WARN)
+      local msg = "dirdiff: save the changed file before opening another one: " .. tostring(err)
+      if tostring(err):find("E1513", 1, true) then
+        msg = "dirdiff: a diff window is fixed to its buffer; run :setlocal nowinfixbuf there first"
+      end
+      vim.notify(msg, vim.log.levels.WARN)
       return false
     end
   else
@@ -608,7 +623,7 @@ local function open_entry(state, list_win, entry, layout, goto_list_lhs)
 end
 
 function M.new_state()
-  return { diff_wins = {}, mapped = {} }
+  return { diff_wins = {}, pane_bufs = {}, mapped = {} }
 end
 
 -- Focuses the window showing state's result list, if it is still open.
@@ -875,7 +890,7 @@ function M.show(ctx, view)
 
   -- The entry still shown in the diff panes stays marked at its new line.
   local roots = ctx.root_a .. "\0" .. ctx.root_b
-  local shown = #valid_wins(state.diff_wins) > 0 and state.current_roots == roots
+  local shown = #pane_wins(state) > 0 and state.current_roots == roots
   if cursor_key then
     for lnum, key in pairs(view.fold_keys) do
       if key == cursor_key then
@@ -922,7 +937,7 @@ function M.show(ctx, view)
   map(keymaps.close, function()
     -- Closing the comparison closes the diff panes too: like :close, refuse
     -- while that would abandon unsaved changes under 'nohidden'.
-    local unsaved = unsaved_buf_in(valid_wins(state.diff_wins))
+    local unsaved = unsaved_buf_in(pane_wins(state))
     if unsaved then
       vim.notify(
         "dirdiff: save the changed file before closing the comparison: " .. vim.api.nvim_buf_get_name(unsaved),

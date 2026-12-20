@@ -1511,6 +1511,97 @@ describe("dirdiff entries and mappings", function()
       assert(ok, err)
     end)
   end
+
+  -- Opens x.txt's diff next to a y.txt entry, and a notes.txt outside both roots.
+  local function open_x_with_notes()
+    local root_a, root_b = make_roots({
+      { rel = "x.txt", content_a = "left x", content_b = "right side x" },
+      { rel = "y.txt", content_a = "left y", content_b = "right side y" },
+    })
+    local notes = vim.fn.fnamemodify(root_a, ":h") .. "/notes.txt"
+    vim.fn.writefile({ "notes" }, notes)
+    local list_win, list_buf = open_roots(root_a, root_b)
+    press_enter_on_line(list_win, list_buf, "~ x.txt")
+    local panes = panes_of(list_win)
+    assert.equals(2, #panes)
+    return list_win, list_buf, panes, notes, root_a, root_b
+  end
+
+  for _, cmd in ipairs({ "edit", "vsplit" }) do
+    it("q keeps the window of a file opened with :diffoff and :" .. cmd .. " from a diff pane", function()
+      local list_win, list_buf, panes, notes = open_x_with_notes()
+      local tabpage = vim.api.nvim_win_get_tabpage(list_win)
+      vim.api.nvim_set_current_win(panes[1])
+      vim.cmd("diffoff")
+      vim.cmd(cmd .. " " .. vim.fn.fnameescape(notes))
+      local notes_win = vim.api.nvim_get_current_win()
+      assert.is_false(vim.wo[notes_win].diff)
+
+      press_close(list_win)
+
+      assert.is_false(vim.api.nvim_buf_is_valid(list_buf))
+      assert.same({ notes_win }, vim.api.nvim_tabpage_list_wins(tabpage))
+      assert.equals(vim.uv.fs_realpath(notes), vim.uv.fs_realpath(win_path(notes_win)))
+    end)
+  end
+
+  it("q still closes a pane whose diff was only turned off", function()
+    local list_win, _, panes = open_x_with_notes()
+    local tabpage = vim.api.nvim_win_get_tabpage(list_win)
+    vim.api.nvim_win_call(panes[1], function()
+      vim.cmd("diffoff")
+    end)
+    press_close(list_win)
+    assert.is_false(vim.api.nvim_tabpage_is_valid(tabpage))
+  end)
+
+  it("opening another entry leaves a window taken out of the comparison alone", function()
+    local list_win, list_buf, panes, notes, root_a, root_b = open_x_with_notes()
+    vim.api.nvim_set_current_win(panes[1])
+    vim.cmd("diffoff")
+    vim.cmd("edit " .. vim.fn.fnameescape(notes))
+
+    press_enter_on_line(list_win, list_buf, "~ y.txt")
+
+    assert.equals(vim.uv.fs_realpath(notes), vim.uv.fs_realpath(win_path(panes[1])))
+    local now = vim.tbl_filter(function(w)
+      return w ~= panes[1]
+    end, panes_of(list_win))
+    assert.equals(2, #now)
+    assert.equals(vim.uv.fs_realpath(root_a .. "/y.txt"), vim.uv.fs_realpath(win_path(now[1])))
+    assert.equals(vim.uv.fs_realpath(root_b .. "/y.txt"), vim.uv.fs_realpath(win_path(now[2])))
+    assert.is_true(vim.wo[now[1]].diff and vim.wo[now[2]].diff)
+  end)
+
+  for i, side in ipairs({ "A", "B" }) do
+    it("a switch refused by 'winfixbuf' in " .. side .. " says so, and works once it is off", function()
+      local list_win, list_buf, panes, _, root_a, root_b = open_x_with_notes()
+      local paths = { win_path(panes[1]), win_path(panes[2]) }
+      vim.api.nvim_win_call(panes[i], function()
+        vim.cmd("setlocal winfixbuf")
+      end)
+
+      vim.cmd("messages clear")
+      press_enter_on_line(list_win, list_buf, "~ y.txt")
+
+      local messages = vim.fn.execute("messages")
+      assert.is_true(messages:find("fixed to its buffer", 1, true) ~= nil)
+      assert.is_nil(messages:find("save", 1, true))
+      assert.equals(1, #vim.split(vim.trim(messages), "\n"))
+      assert.same(panes, panes_of(list_win))
+      assert.same(paths, { win_path(panes[1]), win_path(panes[2]) })
+      assert.is_true(vim.wo[panes[1]].diff and vim.wo[panes[2]].diff)
+
+      vim.api.nvim_win_call(panes[i], function()
+        vim.cmd("setlocal nowinfixbuf")
+      end)
+      press_enter_on_line(list_win, list_buf, "~ y.txt")
+      assert.same(panes, panes_of(list_win))
+      assert.equals(vim.uv.fs_realpath(root_a .. "/y.txt"), vim.uv.fs_realpath(win_path(panes[1])))
+      assert.equals(vim.uv.fs_realpath(root_b .. "/y.txt"), vim.uv.fs_realpath(win_path(panes[2])))
+      assert.is_true(vim.wo[panes[1]].diff and vim.wo[panes[2]].diff)
+    end)
+  end
 end)
 
 describe("dirdiff .gitignore with a UTF-8 BOM", function()
