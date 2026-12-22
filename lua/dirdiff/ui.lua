@@ -793,16 +793,12 @@ function M.discard(view)
   end
 end
 
--- Second half of M.render: shows a built view in ctx.win (or the current
--- window) and binds its keymaps.
-function M.show(ctx, view)
-  local state = ctx.state
-  local buf, lines, line_map, folds, PRELUDE = view.buf, view.lines, view.line_map, view.folds, view.prelude
-  local target_win = ctx.win or 0
+local function show_in_window(state, old_buf, target_win, view, refreshing)
+  local buf, line_map, folds, PRELUDE = view.buf, view.line_map, view.folds, view.prelude
   -- A re-render (sort toggle, refresh) keeps the cursor on the entry it was on.
   -- On a group header, it stays on that group's header.
   local cursor_rel, cursor_key
-  if state.line_map and vim.api.nvim_win_get_buf(target_win) == state.buf then
+  if state.line_map and vim.api.nvim_win_get_buf(target_win) == old_buf then
     local lnum = vim.api.nvim_win_get_cursor(target_win)[1]
     local old = state.line_map[lnum]
     cursor_rel = old and old.rel
@@ -810,7 +806,7 @@ function M.show(ctx, view)
   end
   -- A refresh keeps each group the user folded or unfolded as it was.
   local was_closed
-  if ctx.refreshing and state.fold_keys and vim.api.nvim_win_get_buf(target_win) == state.buf then
+  if refreshing and state.fold_keys and vim.api.nvim_win_get_buf(target_win) == old_buf then
     was_closed = {}
     local old_keys = state.fold_keys
     local lnums = vim.tbl_keys(old_keys)
@@ -827,28 +823,7 @@ function M.show(ctx, view)
       end
     end)
   end
-  state.fold_keys = view.fold_keys
-  state.line_map = line_map
-  -- Make buf the current result buffer *before* it replaces the old one in
-  -- the window: the old buffer's wipeout is then recognised as a re-render
-  -- (not a close) and leaves the diff panes alone.
-  state.buf = buf
-  state.tabpage = vim.api.nvim_win_get_tabpage(target_win)
   vim.api.nvim_win_set_buf(target_win, buf)
-
-  -- Fires however the result buffer goes away (the `close` keymap, :bd,
-  -- :bwipeout) since bufhidden=wipe means it always ends in a wipeout.
-  local tabpage = state.tabpage
-  vim.api.nvim_create_autocmd("BufWipeout", {
-    buffer = buf,
-    once = true,
-    callback = function()
-      if state.buf ~= buf then
-        return
-      end
-      cleanup_on_close(state, tabpage)
-    end,
-  })
 
   -- Native folds so every group (not just "hidden" equal blocks) is
   -- user-collapsible with zo/za; the header's baked-in "▼"/"▶" (via
@@ -888,9 +863,6 @@ function M.show(ctx, view)
     end)
   end
 
-  -- The entry still shown in the diff panes stays marked at its new line.
-  local roots = ctx.root_a .. "\0" .. ctx.root_b
-  local shown = #pane_wins(state) > 0 and state.current_roots == roots
   if cursor_key then
     for lnum, key in pairs(view.fold_keys) do
       if key == cursor_key then
@@ -903,6 +875,57 @@ function M.show(ctx, view)
     if e.rel == cursor_rel then
       vim.api.nvim_win_set_cursor(target_win, { lnum, 0 })
     end
+  end
+end
+
+-- Second half of M.render: shows a built view in ctx.win (or the current
+-- window) and binds its keymaps.
+function M.show(ctx, view)
+  local state = ctx.state
+  local buf, lines, line_map = view.buf, view.lines, view.line_map
+  local target_win = ctx.win or vim.api.nvim_get_current_win()
+  local old_buf = state.buf
+  local wins = ctx.refreshing and vim.fn.win_findbuf(old_buf) or { target_win }
+  if ctx.refreshing then
+    for _, win in ipairs(wins) do
+      if vim.wo[win].winfixbuf then
+        vim.notify("dirdiff: a result window is fixed to its buffer; run :setlocal nowinfixbuf there first",
+          vim.log.levels.WARN)
+        M.discard(view)
+        return
+      end
+    end
+  end
+
+  -- Make buf the current result buffer *before* it replaces the old one in
+  -- the window: the old buffer's wipeout is then recognised as a re-render
+  -- (not a close) and leaves the diff panes alone.
+  state.buf = buf
+  state.tabpage = vim.api.nvim_win_get_tabpage(target_win)
+  for _, win in ipairs(wins) do
+    show_in_window(state, old_buf, win, view, ctx.refreshing)
+  end
+  state.fold_keys = view.fold_keys
+  state.line_map = line_map
+
+  -- Fires however the result buffer goes away (the `close` keymap, :bd,
+  -- :bwipeout) since bufhidden=wipe means it always ends in a wipeout.
+  local tabpage = state.tabpage
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    buffer = buf,
+    once = true,
+    callback = function()
+      if state.buf ~= buf then
+        return
+      end
+      cleanup_on_close(state, tabpage)
+    end,
+  })
+
+  -- The entry still shown in the diff panes stays marked at its new line.
+  local roots = ctx.root_a .. "\0" .. ctx.root_b
+  local shown = #pane_wins(state) > 0 and state.current_roots == roots
+  for lnum, e in pairs(line_map) do
     if shown and e.rel == state.current_rel then
       mark_current_line(state, buf, lnum, #lines[lnum])
     end

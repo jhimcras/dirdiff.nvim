@@ -409,6 +409,60 @@ describe("dirdiff refresh and multiple comparisons", function()
     pcall(vim.cmd, "tabonly!")
   end)
 
+  it("R updates both windows showing the same list", function()
+    local root_a, root_b = make_roots({ { rel = "old.txt", content_a = "old", content_b = "" } })
+    vim.fn.delete(root_b .. "/old.txt")
+    local list_win = open_roots(root_a, root_b)
+    vim.cmd("vsplit")
+    local split_win = vim.api.nvim_get_current_win()
+
+    vim.fn.writefile({ "new" }, root_a .. "/new.txt")
+    press("R")
+    assert.is_true(vim.wait(1000, function()
+      return has_line(vim.api.nvim_win_get_buf(list_win), "+ new.txt")
+    end, 10))
+
+    assert.are_not.equal(list_win, split_win)
+    for _, win in ipairs({ list_win, split_win }) do
+      assert.is_true(vim.api.nvim_win_is_valid(win))
+      local shown = vim.api.nvim_win_get_buf(win)
+      assert.is_true(has_line(shown, "+ new.txt"))
+      assert.is_true(table.concat(list_lines(shown), "\n"):find("A only (2 files)", 1, true) ~= nil)
+    end
+  end)
+
+  it("R preserves a fixed list and works after it is unfixed", function()
+    local root_a, root_b = make_roots({ { rel = "old.txt", content_a = "old", content_b = "" } })
+    vim.fn.delete(root_b .. "/old.txt")
+    local list_win, list_buf = open_roots(root_a, root_b)
+    local before = list_lines(list_buf)
+    vim.wo[list_win].winfixbuf = true
+    vim.fn.writefile({ "new" }, root_a .. "/aaa.txt")
+    vim.cmd("messages clear")
+
+    press("R")
+    assert.is_true(vim.wait(1000, function()
+      return vim.fn.execute("messages"):find(":setlocal nowinfixbuf", 1, true) ~= nil
+    end, 10))
+    assert.equals(1, #vim.split(vim.trim(vim.fn.execute("messages")), "\n"))
+    assert.equals("n", vim.api.nvim_get_mode().mode)
+    assert.equals(list_buf, vim.api.nvim_win_get_buf(list_win))
+    assert.same(before, list_lines(list_buf))
+    press_enter_on_line(list_win, list_buf, "+ old.txt")
+    assert.equals(1, #panes_of(list_win))
+    assert.is_true(vim.tbl_contains(vim.tbl_map(win_path, panes_of(list_win)),
+      vim.uv.fs_realpath(root_a .. "/old.txt")))
+
+    vim.api.nvim_set_current_win(list_win)
+    vim.wo[list_win].winfixbuf = false
+    press("R")
+    assert.is_true(vim.wait(1000, function()
+      return has_line(vim.api.nvim_win_get_buf(list_win), "+ aaa.txt")
+    end, 10))
+    local buf = vim.api.nvim_win_get_buf(list_win)
+    assert.is_true(has_line(buf, "+ old.txt"))
+  end)
+
   it("R keeps the open diff panes (same windows, files and diff mode)", function()
     local root_a, root_b = make_roots({
       { rel = "x.txt", content_a = "left", content_b = "right text" },

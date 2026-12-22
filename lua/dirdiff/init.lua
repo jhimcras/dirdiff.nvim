@@ -170,15 +170,18 @@ local function render_session_sliced(session, refreshing, done)
   sliced(function(step)
     return ui.build(ctx, step)
   end, function(view)
-    done()
     if session.render_gen ~= gen or (refreshing and not session_open(session)) then
       ui.discard(view)
+      done(true)
       return
     end
     ctx.win = target_list_window(session)
     ctx.refreshing = refreshing
-    ui.show(ctx, view)
-    mark_rendered(session)
+    local shown = ui.show(ctx, view)
+    if shown then
+      mark_rendered(session)
+    end
+    done(shown)
   end)
 end
 
@@ -322,11 +325,15 @@ local function compare(session, root_a, root_b, refreshing)
             is_comparing = false
             return
           end
+          local previous_entries, previous_warnings = session.entries, session.warnings
           session.entries, session.warnings = apply_scan_errors(entries, errs_a, errs_b, root_a, root_b)
           if #session.warnings > 0 then
             vim.notify("dirdiff: incomplete comparison\n" .. table.concat(session.warnings, "\n"), vim.log.levels.WARN)
           end
-          render_session_sliced(session, refreshing, function()
+          render_session_sliced(session, refreshing, function(shown)
+            if not shown then
+              session.entries, session.warnings = previous_entries, previous_warnings
+            end
             is_comparing = false
           end)
         end)
