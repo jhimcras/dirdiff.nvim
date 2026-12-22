@@ -152,10 +152,13 @@ end
 -- render_session_sliced of the same session.
 local function render_session(session, win)
   session.render_gen = (session.render_gen or 0) + 1
+  local ctx = render_ctx(session, win)
+  ctx.toggling = true
   without_gc(function()
-    ui.render(render_ctx(session, win))
+    if ui.render(ctx) then
+      mark_rendered(session)
+    end
   end)
-  mark_rendered(session)
 end
 
 -- Like render_session, but builds the list over several event loop ticks and
@@ -191,8 +194,11 @@ end
 -- a large list is costly, so every other open list is only marked stale and is
 -- re-rendered when its tab is entered. Never hijacks an unrelated window.
 local function apply_toggle(mutate)
-  mutate()
   local visible = default_session()
+  if visible and not ui.can_replace_result(vim.fn.win_findbuf(visible.ui.buf)) then
+    return
+  end
+  mutate()
   local rendered = false
   for _, session in ipairs(live_sessions()) do
     local winid = vim.fn.win_findbuf(session.ui.buf)[1]

@@ -878,6 +878,17 @@ local function show_in_window(state, old_buf, target_win, view, refreshing)
   end
 end
 
+function M.can_replace_result(wins)
+  for _, win in ipairs(wins) do
+    if vim.wo[win].winfixbuf then
+      vim.notify("dirdiff: a result window is fixed to its buffer; run :setlocal nowinfixbuf there first",
+        vim.log.levels.WARN)
+      return false
+    end
+  end
+  return true
+end
+
 -- Second half of M.render: shows a built view in ctx.win (or the current
 -- window) and binds its keymaps.
 function M.show(ctx, view)
@@ -885,16 +896,10 @@ function M.show(ctx, view)
   local buf, lines, line_map = view.buf, view.lines, view.line_map
   local target_win = ctx.win or vim.api.nvim_get_current_win()
   local old_buf = state.buf
-  local wins = ctx.refreshing and vim.fn.win_findbuf(old_buf) or { target_win }
-  if ctx.refreshing then
-    for _, win in ipairs(wins) do
-      if vim.wo[win].winfixbuf then
-        vim.notify("dirdiff: a result window is fixed to its buffer; run :setlocal nowinfixbuf there first",
-          vim.log.levels.WARN)
-        M.discard(view)
-        return
-      end
-    end
+  local wins = (ctx.refreshing or ctx.toggling) and vim.fn.win_findbuf(old_buf) or { target_win }
+  if not M.can_replace_result(wins) then
+    M.discard(view)
+    return
   end
 
   -- Make buf the current result buffer *before* it replaces the old one in
@@ -993,7 +998,7 @@ function M.show(ctx, view)
 end
 
 -- ctx = { state (from M.new_state), root_a, root_b, entries, sort, keymaps, win, on_refresh,
---         on_toggle_separation, on_toggle_equal, on_toggle_diff_first, refreshing }
+--         on_toggle_separation, on_toggle_equal, on_toggle_diff_first, refreshing, toggling }
 function M.render(ctx)
   return M.show(ctx, M.build(ctx))
 end

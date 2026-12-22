@@ -409,6 +409,49 @@ describe("dirdiff refresh and multiple comparisons", function()
     pcall(vim.cmd, "tabonly!")
   end)
 
+  for _, key in ipairs({ "gd", "ge", "gs" }) do
+    it(key .. " updates both windows showing the same list", function()
+      local root_a, root_b = make_roots({ { rel = "old.txt", content_a = "old", content_b = "" } })
+      vim.fn.delete(root_b .. "/old.txt")
+      local list_win, old_buf = open_roots(root_a, root_b)
+      vim.cmd("vsplit")
+      local split_win = vim.api.nvim_get_current_win()
+
+      press(key)
+
+      local new_buf = vim.api.nvim_win_get_buf(list_win)
+      assert.are_not.equal(old_buf, new_buf)
+      assert.equals(new_buf, vim.api.nvim_win_get_buf(split_win))
+      assert.is_true(has_line(new_buf, "+ old.txt"))
+    end)
+
+    it(key .. " preserves a fixed list and works after it is unfixed", function()
+      local root_a, root_b = make_roots({ { rel = "old.txt", content_a = "old", content_b = "" } })
+      vim.fn.delete(root_b .. "/old.txt")
+      local list_win, old_buf = open_roots(root_a, root_b)
+      local before = list_lines(old_buf)
+      vim.wo[list_win].winfixbuf = true
+      vim.cmd("messages clear")
+
+      press(key)
+
+      local messages = vim.trim(vim.fn.execute("messages"))
+      assert.is_truthy(messages:find(":setlocal nowinfixbuf", 1, true))
+      assert.equals(1, #vim.split(messages, "\n"))
+      assert.equals(old_buf, vim.api.nvim_win_get_buf(list_win))
+      assert.same(before, list_lines(old_buf))
+
+      vim.wo[list_win].winfixbuf = false
+      press(key)
+      assert.are_not.equal(old_buf, vim.api.nvim_win_get_buf(list_win))
+      vim.fn.writefile({ "new" }, root_a .. "/new.txt")
+      press("R")
+      assert.is_true(vim.wait(1000, function()
+        return has_line(vim.api.nvim_win_get_buf(list_win), "+ new.txt")
+      end, 10))
+    end)
+  end
+
   it("R updates both windows showing the same list", function()
     local root_a, root_b = make_roots({ { rel = "old.txt", content_a = "old", content_b = "" } })
     vim.fn.delete(root_b .. "/old.txt")
