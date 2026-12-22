@@ -54,7 +54,8 @@ end
 -- Translate a shell glob into an anchored Lua pattern. Pure Lua so it can be
 -- matched inside the vim.uv callback (a fast event context), where vim.regex /
 -- vim.fn are unsafe and abort Neovim under load. `[...]` is a character class
--- as in Bash; a `[` that does not start a valid class matches literally.
+-- as in Bash; a `[` that does not start a valid class matches literally. A
+-- backslash makes the next character literal; a trailing one matches itself.
 local function glob_to_pattern(glob)
   local out = { "^" }
   local i = 1
@@ -67,6 +68,9 @@ local function glob_to_pattern(glob)
     if cls then
       out[#out + 1] = cls
       i = nxt
+    elseif c == "\\" and i < #glob then
+      out[#out + 1] = glob:sub(i + 1, i + 1):gsub("%p", "%%%0")
+      i = i + 2
     else
       out[#out + 1] = c == "*" and ".*" or c == "?" and "." or c:gsub("[%(%)%.%%%+%-%^%$%[%]]", "%%%0")
       i = i + 1

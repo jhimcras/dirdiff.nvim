@@ -85,6 +85,36 @@ describe("dirdiff.scan", function()
     assert.is_not_nil(snap["xy"])
   end)
 
+  it("treats a backslash in exclude globs as escaping the next character", function()
+    local root = tmproot()
+    local names = { "literal*.txt", "literal-one.txt", "keep.txt", "q?", "qa", "[a]", "a", "b\\c", "end\\" }
+    local cases = {
+      { [[literal\*.txt]], { "literal*.txt" } },
+      { "literal*.txt", { "literal*.txt", "literal-one.txt" } },
+      { "literal[*].txt", { "literal*.txt" } },
+      { [[q\?]], { "q?" } },
+      { "\\[a]", { "[a]" } },
+      { [[b\\c]], { "b\\c" } },
+      { [[\k\eep.txt]], { "keep.txt" } },
+      -- A trailing backslash has nothing to escape and stays literal.
+      { "end\\", { "end\\" } },
+    }
+    for _, name in ipairs(names) do
+      write_file(root .. "/" .. name, "x")
+    end
+
+    for _, case in ipairs(cases) do
+      local snap = run_scan(root, { exclude = { case[1] } })
+      local excluded = {}
+      for _, name in ipairs(names) do
+        if not snap[name] then
+          excluded[#excluded + 1] = name
+        end
+      end
+      assert.are.same(case[2], excluded, case[1])
+    end
+  end)
+
   it("keeps ? and the default excludes working", function()
     local root = tmproot()
     for _, name in ipairs({ "report1.tmp", "report12.tmp", "node_modules/m.js", ".DS_Store", "a.b+c" }) do
